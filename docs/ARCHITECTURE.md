@@ -162,13 +162,14 @@ erDiagram
     }
 ```
 
-### Two-Tab Tasks, Progress Modes (`days` / `percent` / `checklist`) & Connected Notes
-- **Tasks for Today vs. Tasks in General**: Today's actionable items live on the **Tasks for Today** tab; recurring habits, multi-day goals, projects, and collapsible Someday items live on **Tasks in General**.
+### Two-Tab Tasks, Active-Session Timer Context, Morning Rollover & 1-Click Undo
+- **Tasks for Today vs. Tasks in General + Morning Rollover**: Today's actionable items live on **Tasks for Today**; recurring habits, multi-day goals, projects, and collapsible Someday items live on **Tasks in General**. `GET /api/tasks/daily-plan` & `POST /api/tasks/rollover` power the **☀️ Start My Day** banner to roll unfinished tasks forward and pull General habits cleanly into Today (`idempotent` per day).
 - **`effective_progress_mode` Resolution (`_resolve_effective_progress_mode`)**:
   - `days`: Countable daily habits (`is_recurring=1` or `target_days > 1`) render individual **Day 1 … Day N** (or 7-day rolling window) checkboxes persisted via `task_daily_logs` / `POST /api/tasks/{id}/done-today`.
   - `percent`: Non-countable goals without sub-items default to `0–100%` progress bars backed by `tasks.progress_percent` and timestamped `task_progress_logs` (`POST /api/tasks/{id}/progress`), rolling `0% → not_started`, `1–99% → partially_completed`, `100% → completed`.
   - `checklist`: Tasks with sub-items roll up automatically (`0 → not_started`, `1..N-1 → partially_completed`, `N/N → completed`).
-- **Bidirectional Connected Task Notes**: `tasks.note_id` links each task to a structured Markdown note (`POST /api/tasks/{id}/open-note`, `POST /api/tasks/{id}/notes`), while `notes` surfaces `linked_tasks` chips back to the originating tasks; `delete_note()` explicitly clears `tasks.note_id = NULL` on legacy migrated schemas too.
+- **Timer ↔ Task ↔ Note Sync & Active-Session Voice Routing**: `start_timer_and_autosave`, `update_active_timer_meta`, `ensure_task_note`, and `append_task_note` bidirectionally keep `active_timer.task_id` and `active_timer.note_id` synchronized (including `POST /api/timer/quick-note`). While an active focus session is linked to a task/note, `run_agent_turn` injects `[ACTIVE FOCUS SESSION]` into the system prompt and bridges note/research capture across online tool loops, `_offline_agent_fallback`, and `ai.smart_capture` straight into that task's connected note.
+- **Bidirectional Connected Task Notes & 1-Click Undo**: `tasks.note_id` links each task to a structured Markdown note (`POST /api/tasks/{id}/open-note`, `POST /api/tasks/{id}/notes`), while `notes` surfaces `linked_tasks` chips back to the originating tasks; `delete_note()` explicitly clears `tasks.note_id = NULL` on legacy migrated schemas too. Reversible agent tool actions attach `undo` snapshots executed by `undo_agent_message()` (`POST /api/agent/messages/{id}/undo`).
 - **3-Tier Parent Detection (`_analyze_parent_candidates_conn`)**: High-confidence matches auto-link Today's child task to its larger/recurring goal (and completing the child propagates to the parent); medium/tied matches populate `possible_parents` so the Voice Agent can ask the user to confirm; live focus timers count immediately in `get_study_stats()` and roll study seconds up into linked goals.
 
 ---
