@@ -696,6 +696,39 @@ def _clean_opt_date(val: Any) -> str | None:
     return s
 
 
+def _task_undo_snapshot(prev: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "op": "restore_task",
+        "id": prev["id"],
+        "prev": {
+            "title": prev["title"],
+            "status": prev["status"],
+            "progress_mode": prev["progress_mode"],
+            "progress_percent": prev["progress_percent"],
+            "progress_note": prev["progress_note"],
+            "list_type": prev["list_type"],
+            "due_date": prev["due_date"],
+            "timeline": prev["timeline"],
+            "frequency": prev["frequency"],
+            "parent_task_id": prev["parent_task_id"],
+            "note_id": prev["note_id"],
+        },
+    }
+
+
+def _note_undo_snapshot(prev: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "op": "restore_note",
+        "id": prev["id"],
+        "title": prev["title"],
+        "content": prev["content"],
+        "folder": prev["folder"],
+        "summary": prev["summary"],
+        "tags": prev["tags"],
+        "pinned": prev["pinned"],
+    }
+
+
 def _create_single_task_from_args(args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     title = str(args.get("title") or "").strip()
     checklist = _coerce_str_list(args.get("checklist_items"))
@@ -739,6 +772,7 @@ def _create_single_task_from_args(args: dict[str, Any]) -> tuple[dict[str, Any],
         "domain": "task",
         "item_id": item["id"],
         "label": f"{prefix}: {item['title']}{suffix}",
+        "undo": {"op": "delete_task", "id": item["id"]},
     }
     return item, badge
 
@@ -774,7 +808,10 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
 
     try:
         if name == "get_today_overview":
-            return {"result": db.get_dashboard(), "action_badge": None, "navigate_to": None}
+            overview = db.get_dashboard()
+            overview["active_timer"] = overview.get("timer") or db.get_timer_state()
+            overview.setdefault("daily_plan", db.get_daily_plan_summary())
+            return {"result": overview, "action_badge": None, "navigate_to": None}
 
         if name == "list_tasks":
             lt = args.get("list_type")
@@ -922,9 +959,10 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
             if not has_prog_log and args.get("progress_percent") is not None:
                 patch["progress_percent"] = _coerce_int(args["progress_percent"], 0) or 0
 
-            item = db.get_task(task_id)
-            if not item:
+            prev = db.get_task(task_id)
+            if not prev:
                 return {"result": {"error": f"Task #{task_id} not found."}, "action_badge": None, "navigate_to": None}
+            item = prev
             all_parent_updates: list[dict[str, Any]] = []
             if patch:
                 item = db.update_task(task_id, patch) or item
@@ -948,24 +986,37 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                 "domain": "task",
                 "item_id": item["id"],
                 "label": f"Task ({item['status'].replace('_', ' ')}{prog_sfx}): {item['title']}",
+                "undo": _task_undo_snapshot(prev),
             }
             badges = [main_badge, *_parent_update_badges(all_parent_updates)]
 
             task_note_txt = str(args.get("task_note") or "").strip()
             linked_note = None
             if task_note_txt:
+                prev_tnote = (
+                    db.get_note(int(prev["note_id"]))
+                    if prev.get("note_id") is not None
+                    else None
+                )
                 nr = db.append_task_note(task_id, text=task_note_txt)
                 if nr and nr.get("note"):
                     item = nr["task"]
                     linked_note = nr["note"]
-                    badges.append(
-                        {
-                            "tool": name,
-                            "domain": "note",
-                            "item_id": linked_note["id"],
-                            "label": f"Task Note: {linked_note['title']}",
+                    tn_badge: dict[str, Any] = {
+                        "tool": name,
+                        "domain": "note",
+                        "item_id": linked_note["id"],
+                        "label": f"Task Note: {linked_note['title']}",
+                    }
+                    if nr.get("created"):
+                        tn_badge["undo"] = {
+                            "op": "delete_note",
+                            "id": linked_note["id"],
+                            "unlink_task_id": task_id,
                         }
-                    )
+                    elif prev_tnote:
+                        tn_badge["undo"] = _note_undo_snapshot(prev_tnote)
+                    badges.append(tn_badge)
             res_obj: dict[str, Any] = {"task": item}
             if linked_note:
                 res_obj["note"] = linked_note
@@ -1071,6 +1122,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     "domain": "note",
                     "item_id": note["id"],
                     "label": f"Note{folder_lbl}: {note['title']}{tag_label}",
+                    "undo": {"op": "delete_note", "id": note["id"]},
                 },
                 "navigate_to": None,
             }
@@ -1079,6 +1131,9 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
             note_id = _coerce_int(args.get("note_id"))
             if note_id is None:
                 return {"result": {"error": "note_id is required."}, "action_badge": None, "navigate_to": None}
+            prev_note = db.get_note(note_id)
+            if not prev_note:
+                return {"result": {"error": f"Note #{note_id} not found."}, "action_badge": None, "navigate_to": None}
             patch: dict[str, Any] = {}
             for key in ("title", "content", "folder", "summary"):
                 if key in args and args[key] is not None:
@@ -1087,9 +1142,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                 patch["tags"] = _coerce_str_list(args["tags"])
             if "pinned" in args and args["pinned"] is not None:
                 patch["pinned"] = _coerce_bool(args["pinned"])
-            note = db.update_note(note_id, patch)
-            if not note:
-                return {"result": {"error": f"Note #{note_id} not found."}, "action_badge": None, "navigate_to": None}
+            note = db.update_note(note_id, patch) or prev_note
             note = _sync_note_if_needed(note)
             return {
                 "result": {"note": note},
@@ -1098,6 +1151,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     "domain": "note",
                     "item_id": note["id"],
                     "label": f"Organized Note: {note['title']}",
+                    "undo": _note_undo_snapshot(prev_note),
                 },
                 "navigate_to": None,
             }
@@ -1105,27 +1159,60 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
         if name == "append_to_note":
             note_id = _coerce_int(args.get("note_id"))
             task_id = _coerce_int(args.get("task_id"))
+            if note_id is None and task_id is None:
+                t_state = db.get_timer_state()
+                if t_state.get("active"):
+                    if t_state.get("task_id") is not None:
+                        task_id = int(t_state["task_id"])
+                    elif t_state.get("note_id") is not None:
+                        note_id = int(t_state["note_id"])
             if note_id is None and task_id is not None:
+                existing_task = db.get_task(task_id)
+                if not existing_task:
+                    return {"result": {"error": f"Task #{task_id} not found."}, "action_badge": None, "navigate_to": None}
+                prev_task_note = (
+                    db.get_note(int(existing_task["note_id"]))
+                    if existing_task.get("note_id") is not None
+                    else None
+                )
                 res = db.append_task_note(
                     task_id,
                     text=str(args.get("text") or ""),
                     heading=str(args.get("heading") or ""),
+                    checklist_items=_coerce_str_list(args.get("checklist_items")),
+                    add_tags=_coerce_str_list(args.get("add_tags")),
                 )
                 if not res:
                     return {"result": {"error": f"Task #{task_id} not found."}, "action_badge": None, "navigate_to": None}
                 note = _sync_note_if_needed(res["note"])
+                badge_obj: dict[str, Any] = {
+                    "tool": name,
+                    "domain": "note",
+                    "item_id": note["id"],
+                    "label": f"Task Note: {note['title']}",
+                }
+                if res.get("created"):
+                    badge_obj["undo"] = {
+                        "op": "delete_note",
+                        "id": note["id"],
+                        "unlink_task_id": task_id,
+                    }
+                elif prev_task_note:
+                    badge_obj["undo"] = _note_undo_snapshot(prev_task_note)
                 return {
-                    "result": {"note": note, "task": res["task"]},
-                    "action_badge": {
-                        "tool": name,
-                        "domain": "note",
-                        "item_id": note["id"],
-                        "label": f"Task Note: {note['title']}",
+                    "result": {
+                        "note": note,
+                        "task": res["task"],
+                        "timer": db.get_timer_state(),
                     },
+                    "action_badge": badge_obj,
                     "navigate_to": None,
                 }
             if note_id is None:
                 return {"result": {"error": "note_id or task_id is required."}, "action_badge": None, "navigate_to": None}
+            prev_note = db.get_note(note_id)
+            if not prev_note:
+                return {"result": {"error": f"Note #{note_id} not found."}, "action_badge": None, "navigate_to": None}
             folder_arg = str(args.get("folder") or "").strip() or None
             note = db.append_to_note(
                 note_id=note_id,
@@ -1134,9 +1221,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                 add_tags=_coerce_str_list(args.get("add_tags")),
                 heading=str(args.get("heading") or ""),
                 folder=folder_arg,
-            )
-            if not note:
-                return {"result": {"error": f"Note #{note_id} not found."}, "action_badge": None, "navigate_to": None}
+            ) or prev_note
             note = _sync_note_if_needed(note)
             return {
                 "result": {"note": note},
@@ -1145,6 +1230,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     "domain": "note",
                     "item_id": note["id"],
                     "label": f"Updated Note: {note['title']}",
+                    "undo": _note_undo_snapshot(prev_note),
                 },
                 "navigate_to": None,
             }
@@ -1220,6 +1306,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     "domain": "gym",
                     "item_id": item["id"],
                     "label": f"Gym: {item['exercise']} {item['sets']}x{item['reps']}{w_txt}",
+                    "undo": {"op": "delete_gym_log", "id": item["id"]},
                 },
                 "navigate_to": None,
             }
@@ -1251,6 +1338,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                 day_summary = db.set_activity_day("art", day_date=day_date, note=notes or title)
 
             art_item = None
+            created_new_art = False
             if title:
                 existing = db.find_art_item_by_title(title)
                 if existing:
@@ -1267,18 +1355,22 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                         status=status if status in db.ART_STATUSES else "wip",
                         notes=notes,
                     )
+                    created_new_art = True
                     badge_label = f"Art ({art_item['status']}): {art_item['title']}"
             else:
                 badge_label = f"Marked Art Day ({day_date or db.today_str()})"
 
+            art_badge: dict[str, Any] = {
+                "tool": name,
+                "domain": "art",
+                "item_id": art_item["id"] if art_item else None,
+                "label": badge_label,
+            }
+            if created_new_art and art_item:
+                art_badge["undo"] = {"op": "delete_art", "id": art_item["id"]}
             return {
                 "result": {"art_item": art_item, "art_summary": day_summary},
-                "action_badge": {
-                    "tool": name,
-                    "domain": "art",
-                    "item_id": art_item["id"] if art_item else None,
-                    "label": badge_label,
-                },
+                "action_badge": art_badge,
                 "navigate_to": None,
             }
 
@@ -1292,6 +1384,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
             notes = str(args.get("notes") or "").strip()
 
             existing = db.find_game_by_title(title)
+            created_new_game = existing is None
             if existing:
                 patch: dict[str, Any] = {}
                 if status in db.GAME_STATUSES:
@@ -1311,14 +1404,17 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     rating=rating,
                     notes=notes,
                 )
+            game_badge: dict[str, Any] = {
+                "tool": name,
+                "domain": "game",
+                "item_id": item["id"],
+                "label": f"Game ({item['status'].replace('_', ' ')}): {item['title']}",
+            }
+            if created_new_game:
+                game_badge["undo"] = {"op": "delete_game", "id": item["id"]}
             return {
                 "result": {"game": item},
-                "action_badge": {
-                    "tool": name,
-                    "domain": "game",
-                    "item_id": item["id"],
-                    "label": f"Game ({item['status'].replace('_', ' ')}): {item['title']}",
-                },
+                "action_badge": game_badge,
                 "navigate_to": None,
             }
 
@@ -1435,6 +1531,7 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                     "domain": "timer",
                     "item_id": item["id"],
                     "label": f"Study {item['duration_minutes']:g}m: {item['subject']}{topic_sfx}",
+                    "undo": {"op": "delete_study_session", "id": item["id"]},
                 },
                 "navigate_to": None,
             }
@@ -1504,14 +1601,17 @@ def execute_tool(name: str, raw_args: dict[str, Any] | None = None) -> dict[str,
                 )
                 badge_lbl = f"Watchlist ({item['content_type']}): {item['title']}"
             cloud_sync.maybe_auto_sync_cloud_folder()
+            wl_badge: dict[str, Any] = {
+                "tool": name,
+                "domain": "watchlist",
+                "item_id": item["id"],
+                "label": badge_lbl,
+            }
+            if not existing:
+                wl_badge["undo"] = {"op": "delete_watchlist", "id": item["id"]}
             return {
                 "result": {"watchlist_item": item},
-                "action_badge": {
-                    "tool": name,
-                    "domain": "watchlist",
-                    "item_id": item["id"],
-                    "label": badge_lbl,
-                },
+                "action_badge": wl_badge,
                 "navigate_to": None,
             }
 

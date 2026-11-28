@@ -107,7 +107,21 @@ class TaskProgressLogPayload(BaseModel):
 
 
 class TaskNoteAppendPayload(BaseModel):
-    text: str
+    text: str = ""
+    heading: str = ""
+    checklist_items: list[str] = Field(default_factory=list)
+    add_tags: list[str] = Field(default_factory=list)
+
+
+class DailyRolloverPayload(BaseModel):
+    move_to_today_ids: list[int] = Field(default_factory=list)
+    pull_habit_ids: list[int] = Field(default_factory=list)
+    complete_ids: list[int] = Field(default_factory=list)
+
+
+class TimerQuickNotePayload(BaseModel):
+    text: str = ""
+    as_checklist: bool = False
     heading: str = ""
 
 
@@ -446,6 +460,20 @@ def post_task(payload: TaskCreate) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/tasks/daily-plan")
+def get_tasks_daily_plan() -> dict[str, Any]:
+    return db.get_daily_plan_summary()
+
+
+@app.post("/api/tasks/rollover")
+def post_tasks_rollover(payload: DailyRolloverPayload) -> dict[str, Any]:
+    return db.apply_daily_rollover(
+        move_to_today_ids=payload.move_to_today_ids,
+        pull_habit_ids=payload.pull_habit_ids,
+        complete_ids=payload.complete_ids,
+    )
+
+
 @app.post("/api/tasks/auto-link")
 def post_tasks_auto_link() -> dict[str, Any]:
     return db.auto_link_existing_tasks()
@@ -496,7 +524,13 @@ def post_task_open_note(task_id: int) -> dict[str, Any]:
 @app.post("/api/tasks/{task_id}/notes")
 def post_task_note_append(task_id: int, payload: TaskNoteAppendPayload) -> dict[str, Any]:
     try:
-        res = db.append_task_note(task_id, text=payload.text, heading=payload.heading)
+        res = db.append_task_note(
+            task_id,
+            text=payload.text,
+            heading=payload.heading,
+            checklist_items=payload.checklist_items,
+            add_tags=payload.add_tags,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not res:
@@ -1065,6 +1099,47 @@ def post_timer_control(payload: TimerControlPayload) -> dict[str, Any]:
     }
 
 
+@app.post("/api/timer/quick-note")
+def post_timer_quick_note(payload: TimerQuickNotePayload) -> dict[str, Any]:
+    clean_text = (payload.text or "").strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Note text cannot be empty.")
+    t_state = db.get_timer_state()
+    if not t_state.get("active") or (
+        t_state.get("task_id") is None and t_state.get("note_id") is None
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Start a Focus Timer linked to a task or note first.",
+        )
+    try:
+        if t_state.get("task_id") is not None:
+            res = db.append_task_note(
+                int(t_state["task_id"]),
+                text="" if payload.as_checklist else clean_text,
+                heading=payload.heading,
+                checklist_items=[clean_text] if payload.as_checklist else None,
+            )
+            if not res:
+                raise HTTPException(status_code=404, detail="Linked task not found.")
+            note_out = res["note"]
+            task_out = res["task"]
+        else:
+            note_out = db.append_to_note(
+                int(t_state["note_id"]),
+                text="" if payload.as_checklist else clean_text,
+                heading=payload.heading,
+                checklist_items=[clean_text] if payload.as_checklist else None,
+            )
+            if not note_out:
+                raise HTTPException(status_code=404, detail="Linked note not found.")
+            task_out = None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cloud_sync.maybe_auto_sync_cloud_folder()
+    return {"note": note_out, "task": task_out, "state": db.get_timer_state()}
+
+
 @app.get("/api/study/sessions")
 def get_study_sessions(
     subject: str | None = None,
@@ -1349,6 +1424,14 @@ def remove_agent_session(session_id: int) -> dict[str, Any]:
     if not db.delete_agent_session(session_id):
         raise HTTPException(status_code=404, detail="Agent session not found.")
     return {"deleted": True}
+
+
+@app.post("/api/agent/messages/{message_id}/undo")
+def post_undo_agent_message(message_id: int) -> dict[str, Any]:
+    res = db.undo_agent_message(message_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Agent message not found.")
+    return res
 
 
 @app.post("/api/agent/chat")

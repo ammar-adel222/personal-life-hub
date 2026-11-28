@@ -798,9 +798,45 @@ async def smart_capture(
                 sanitized_actions.append(act)
         raw_actions = sanitized_actions
 
-    results = execute_actions(raw_actions, default_unit=default_unit)
-    if not results:
-        results = execute_actions([{"type": "note", "title": "", "content": clean}], default_unit=default_unit)
+    active_timer = db.get_timer_state()
+    route_notes_to_task = (
+        mode in ("auto", "note")
+        and active_timer.get("active")
+        and active_timer.get("task_id") is not None
+        and not re.search(r"\b(?:new|separate|standalone|independent)\s+note\b", clean.lower())
+    )
+    if route_notes_to_task:
+        results: list[dict[str, Any]] = []
+        active_tid = int(active_timer["task_id"])
+        for act in raw_actions:
+            if isinstance(act, dict) and str(act.get("type") or "").strip().lower() == "note":
+                note_txt = str(act.get("content") or act.get("title") or "").strip()
+                heading = str(act.get("title") or "").strip() if act.get("content") else ""
+                if note_txt:
+                    tr = db.append_task_note(
+                        active_tid,
+                        text=note_txt,
+                        heading=heading,
+                        add_tags=act.get("tags") or [],
+                    )
+                    if tr and tr.get("note"):
+                        results.append(
+                            {
+                                "type": "note",
+                                "label": f"Task Note: {tr['note']['title']}",
+                                "item": tr["note"],
+                            }
+                        )
+            else:
+                results.extend(execute_actions([act], default_unit=default_unit))
+        if not results:
+            tr = db.append_task_note(active_tid, text=clean)
+            if tr and tr.get("note"):
+                results = [{"type": "note", "label": f"Task Note: {tr['note']['title']}", "item": tr["note"]}]
+    else:
+        results = execute_actions(raw_actions, default_unit=default_unit)
+        if not results:
+            results = execute_actions([{"type": "note", "title": "", "content": clean}], default_unit=default_unit)
 
     summary = str(parsed.get("summary") or "").strip()
     if not summary:

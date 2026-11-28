@@ -1969,6 +1969,8 @@ def ensure_task_note(task_id: int) -> dict[str, Any] | None:
     if task.get("note_id") is not None:
         existing_note = get_note(int(task["note_id"]))
         if existing_note:
+            with get_conn() as conn:
+                _sync_active_timer_note_conn(conn, task_id, int(existing_note["id"]))
             return {"task": task, "note": existing_note, "created": False}
 
     hay = f"{task['title']} {task['category']} {task['timeline']}".lower()
@@ -1992,23 +1994,137 @@ def ensure_task_note(task_id: int) -> dict[str, Any] | None:
         tags=_clean_tags(["task", task["category"] or folder.lower()]),
     )
     updated_task = update_task(task_id, {"note_id": new_note["id"]}) or task
+    with get_conn() as conn:
+        _sync_active_timer_note_conn(conn, task_id, int(new_note["id"]))
     refreshed_note = get_note(new_note["id"]) or new_note
     return {"task": updated_task, "note": refreshed_note, "created": True}
 
 
-def append_task_note(task_id: int, text: str, heading: str = "") -> dict[str, Any] | None:
-    """Append a note/remark onto the task's linked note (creating the linked note first if needed)."""
+def append_task_note(
+    task_id: int,
+    text: str = "",
+    heading: str = "",
+    checklist_items: list[str] | None = None,
+    add_tags: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Append a note/checklist/tags onto the task's linked note (creating and syncing active timer if needed)."""
     clean_text = (text or "").strip()
-    if not clean_text:
-        raise ValueError("Note text cannot be empty.")
+    clean_items = [str(c).strip() for c in (checklist_items or []) if str(c).strip()]
+    if not clean_text and not clean_items:
+        raise ValueError("Note text or checklist item cannot be empty.")
     ensured = ensure_task_note(task_id)
     if not ensured:
         return None
     note_id = int(ensured["note"]["id"])
-    updated_note = append_to_note(note_id, text=clean_text, heading=heading) or ensured["note"]
+    updated_note = (
+        append_to_note(
+            note_id,
+            text=clean_text,
+            checklist_items=clean_items,
+            add_tags=add_tags,
+            heading=heading,
+        )
+        or ensured["note"]
+    )
+    with get_conn() as conn:
+        _sync_active_timer_note_conn(conn, task_id, note_id)
     refreshed_note = get_note(note_id) or updated_note
     refreshed_task = get_task(task_id) or ensured["task"]
     return {"task": refreshed_task, "note": refreshed_note, "created": ensured["created"]}
+
+
+def get_daily_plan_summary() -> dict[str, Any]:
+    """Return unfinished past tasks to roll forward and everyday General habits ready for Today."""
+    today = today_str()
+    all_daily = list_tasks(list_type="daily", include_done=True)
+    stale_tasks = [
+        t
+        for t in all_daily
+        if not t["done"] and t["due_date"] and t["due_date"] < today and not t["is_recurring"]
+    ]
+    today_parent_ids = {
+        int(t["parent_task_id"])
+        for t in all_daily
+        if t.get("parent_task_id") is not None and t.get("due_date") == today
+    }
+    available_habits = [
+        t
+        for t in all_daily
+        if not t["done"]
+        and not t["is_today_task"]
+        and t.get("parent_task_id") is None
+        and not t.get("done_today")
+        and int(t["id"]) not in today_parent_ids
+        and (
+            t["is_recurring"]
+            or t["effective_progress_mode"] == "days"
+            or int(t["daily_target_minutes"] or 0) > 0
+            or (bool(t["due_date"]) and t["due_date"] >= today)
+        )
+    ]
+    return {
+        "today": today,
+        "stale_tasks": stale_tasks[:12],
+        "available_habits": available_habits[:12],
+    }
+
+
+def apply_daily_rollover(
+    move_to_today_ids: list[int] | None = None,
+    pull_habit_ids: list[int] | None = None,
+    complete_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Roll yesterday's tasks forward to today, pull General habits into Today, or mark completed."""
+    today = today_str()
+    moved: list[dict[str, Any]] = []
+    pulled: list[dict[str, Any]] = []
+    completed: list[dict[str, Any]] = []
+
+    for tid in move_to_today_ids or []:
+        upd = update_task(int(tid), {"due_date": today, "timeline": "Today"})
+        if upd:
+            moved.append(upd)
+
+    for cid in complete_ids or []:
+        upd = update_task(int(cid), {"status": "completed"})
+        if upd:
+            completed.append(upd)
+
+    if pull_habit_ids:
+        existing_daily = list_tasks(list_type="daily", include_done=True)
+        existing_today_pids = {
+            int(t["parent_task_id"])
+            for t in existing_daily
+            if t.get("parent_task_id") is not None and t.get("due_date") == today
+        }
+        for pid in pull_habit_ids:
+            p_int = int(pid)
+            if p_int in existing_today_pids:
+                continue
+            parent = get_task(p_int)
+            if not parent:
+                continue
+            child = create_task(
+                title=parent["title"],
+                list_type="daily",
+                category=parent["category"],
+                priority=parent["priority"],
+                start_date=today,
+                due_date=today,
+                timeline="Today",
+                parent_task_id=parent["id"],
+                daily_target_minutes=int(parent["daily_target_minutes"] or 0),
+                auto_link_parent=False,
+            )
+            existing_today_pids.add(p_int)
+            pulled.append(child)
+
+    return {
+        "moved": moved,
+        "pulled": pulled,
+        "completed": completed,
+        "daily_plan": get_daily_plan_summary(),
+    }
 
 
 def delete_task(task_id: int) -> bool:
@@ -3120,6 +3236,7 @@ def get_dashboard() -> dict[str, Any]:
         },
         "study": study_stats,
         "timer": timer_state,
+        "daily_plan": get_daily_plan_summary(),
         "watchlist_active": watchlist_active,
         "watchlist_count": len(watchlist_all),
         "daily_tasks": open_daily[:12],
@@ -3264,6 +3381,77 @@ def delete_agent_session(session_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def undo_agent_message(message_id: int) -> dict[str, Any] | None:
+    """Revert reversible actions recorded on an assistant message."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM agent_messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        if not row:
+            return None
+        actions = _parse_json_list(row["actions_json"])
+
+    reverted_labels: list[str] = []
+    reverted_count = 0
+    for act in reversed(actions):
+        if not isinstance(act, dict) or act.get("undone"):
+            continue
+        undo = act.get("undo")
+        if not isinstance(undo, dict):
+            continue
+        op = str(undo.get("op") or "").strip().lower()
+        target_id = undo.get("id")
+        if target_id is None:
+            continue
+        tid = int(target_id)
+        did = False
+        if op == "delete_task":
+            did = delete_task(tid)
+        elif op == "delete_note":
+            if undo.get("unlink_task_id") is not None:
+                update_task(int(undo["unlink_task_id"]), {"note_id": None})
+            did = delete_note(tid)
+        elif op == "restore_note":
+            patch = {
+                k: undo[k]
+                for k in ("title", "content", "folder", "summary", "tags", "pinned")
+                if k in undo
+            }
+            did = bool(update_note(tid, patch))
+        elif op == "restore_task":
+            prev = undo.get("prev")
+            if isinstance(prev, dict):
+                did = bool(update_task(tid, prev))
+        elif op == "delete_watchlist":
+            did = delete_watchlist_item(tid)
+        elif op == "delete_study_session":
+            did = delete_study_session(tid)
+        elif op == "delete_gym_log":
+            did = delete_gym_log(tid)
+        elif op == "delete_art":
+            did = delete_art_item(tid)
+        elif op == "delete_game":
+            did = delete_game(tid)
+
+        act["undone"] = True
+        if did:
+            reverted_count += 1
+            if act.get("label"):
+                reverted_labels.append(str(act["label"]))
+
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE agent_messages SET actions_json = ? WHERE id = ?",
+            (json.dumps(actions), message_id),
+        )
+    return {
+        "message_id": message_id,
+        "reverted_count": reverted_count,
+        "reverted_labels": reverted_labels,
+        "actions": actions,
+    }
+
+
 def export_all_data() -> dict[str, Any]:
     """Return a full JSON-serializable backup of all user records."""
     with get_conn() as conn:
@@ -3322,6 +3510,33 @@ def _validate_fk_ids(
         except (TypeError, ValueError):
             pass
     return valid_task, valid_note
+
+
+def _resolve_task_linked_note_id_conn(
+    conn: sqlite3.Connection, task_id: int | None
+) -> int | None:
+    if task_id is None:
+        return None
+    t_row = conn.execute(
+        "SELECT note_id FROM tasks WHERE id = ?", (int(task_id),)
+    ).fetchone()
+    if not t_row or t_row["note_id"] is None:
+        return None
+    _, valid_note = _validate_fk_ids(conn, None, t_row["note_id"])
+    return valid_note
+
+
+def _sync_active_timer_note_conn(
+    conn: sqlite3.Connection, task_id: int, note_id: int
+) -> None:
+    """Attach note_id onto the running Focus Timer when it is focusing on task_id without a note."""
+    try:
+        conn.execute(
+            "UPDATE active_timer SET note_id = ? WHERE id = 1 AND active = 1 AND task_id = ? AND note_id IS NULL",
+            (int(note_id), int(task_id)),
+        )
+    except sqlite3.OperationalError:
+        pass
 
 
 def _row_to_study_session(row: sqlite3.Row) -> dict[str, Any]:
@@ -3851,6 +4066,8 @@ def start_timer_and_autosave(
         valid_task, valid_note = _validate_fk_ids(conn, task_id, note_id)
         if valid_task is None and topic.strip():
             valid_task = _match_task_for_study_topic_conn(conn, topic, clean_subject)
+        if valid_task is not None and valid_note is None:
+            valid_note = _resolve_task_linked_note_id_conn(conn, valid_task)
 
         conn.execute(
             """
@@ -3946,6 +4163,8 @@ def update_active_timer_meta(patch: dict[str, Any]) -> dict[str, Any]:
         raw_task = patch["task_id"] if "task_id" in patch else row["task_id"]
         raw_note = patch["note_id"] if "note_id" in patch else row["note_id"]
         valid_task, valid_note = _validate_fk_ids(conn, raw_task, raw_note)
+        if valid_task is not None and valid_note is None and "note_id" not in patch:
+            valid_note = _resolve_task_linked_note_id_conn(conn, valid_task)
         notes = str(patch.get("notes", row["notes"])).strip()
         conn.execute(
             """
@@ -3974,6 +4193,9 @@ def stop_timer(save_session: bool = True, notes: str | None = None) -> dict[str,
                 notes.strip() if isinstance(notes, str) else state["notes"]
             )
             planned = state["target_seconds"] if state["mode"] == "countdown" and state["target_seconds"] > 0 else None
+            resolved_note_id = state["note_id"]
+            if state["task_id"] is not None and resolved_note_id is None:
+                resolved_note_id = _resolve_task_linked_note_id_conn(conn, state["task_id"])
             logged_session = _insert_study_session_conn(
                 conn,
                 subject=state["subject"],
@@ -3985,7 +4207,7 @@ def stop_timer(save_session: bool = True, notes: str | None = None) -> dict[str,
                 started_at=state["started_at_iso"],
                 ended_at=now_iso(),
                 task_id=state["task_id"],
-                note_id=state["note_id"],
+                note_id=resolved_note_id,
                 notes=session_notes,
             )
         _reset_timer_conn(conn)
@@ -4010,6 +4232,9 @@ def complete_countdown_phase(start_break: bool = True) -> dict[str, Any]:
                 if state["target_seconds"] > 0
                 else max(1, state["elapsed_seconds"])
             )
+            resolved_note_id = state["note_id"]
+            if state["task_id"] is not None and resolved_note_id is None:
+                resolved_note_id = _resolve_task_linked_note_id_conn(conn, state["task_id"])
             logged_session = _insert_study_session_conn(
                 conn,
                 subject=state["subject"],
@@ -4021,7 +4246,7 @@ def complete_countdown_phase(start_break: bool = True) -> dict[str, Any]:
                 started_at=state["started_at_iso"],
                 ended_at=now_iso(),
                 task_id=state["task_id"],
-                note_id=state["note_id"],
+                note_id=resolved_note_id,
                 notes=state["notes"],
             )
             if start_break and state["break_seconds"] > 0:

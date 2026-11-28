@@ -28,6 +28,40 @@ def _build_calendar_context() -> str:
     return "\n".join(rows)
 
 
+def _format_active_focus_context(timer_state: dict[str, Any]) -> str:
+    if not timer_state or not timer_state.get("active"):
+        return ""
+    elapsed_mins = round(int(timer_state.get("elapsed_seconds") or 0) / 60.0, 1)
+    lines = [
+        "[ACTIVE FOCUS SESSION — LIVE RIGHT NOW]",
+        f"- Phase: {timer_state.get('phase', 'focus')} ({timer_state.get('mode', 'countdown')}, {elapsed_mins:g}m elapsed)",
+        f"- Subject: {timer_state.get('subject') or 'Study'}"
+        + (f" | Topic: {timer_state['topic']}" if timer_state.get("topic") else ""),
+    ]
+    if timer_state.get("task_id") is not None:
+        lines.append(
+            f"- Linked Task: task_id={timer_state['task_id']} ('{timer_state.get('task_title') or ''}')"
+        )
+    if timer_state.get("note_id") is not None:
+        lines.append(
+            f"- Linked Note: note_id={timer_state['note_id']} ('{timer_state.get('note_title') or ''}')"
+        )
+    elif timer_state.get("task_id") is not None:
+        lines.append(
+            f"- Linked Note: none yet — calling append_to_note(task_id={timer_state['task_id']}, ...) will auto-create and link it."
+        )
+    return "\n".join(lines)
+
+
+def _wants_explicit_separate_note(user_text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:new|separate|standalone|independent)\s+note\b",
+            (user_text or "").lower(),
+        )
+    )
+
+
 async def _call_groq_agent_step(
     messages: list[dict[str, Any]],
     api_key: str,
@@ -132,6 +166,82 @@ def _offline_agent_fallback(
         )
         or "next 10 days" in lower
     )
+    is_timer_cmd = bool(re.search(r"\b(timer|pomodoro|stopwatch)\b", lower))
+    studied_m = re.search(
+        r"\bstudied\b.*?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b", lower
+    )
+    active_timer = db.get_timer_state()
+    has_active_link = bool(
+        active_timer.get("active")
+        and (active_timer.get("task_id") is not None or active_timer.get("note_id") is not None)
+    )
+    is_active_note_remark = bool(
+        "note:" in lower
+        or "tags:" in lower
+        or re.search(r"\bnotes?\s+(?:for|about|on)\b", lower)
+        or ("lecture" in lower and "watch" not in lower)
+        or re.search(
+            r"\b(?:remember\s+to|look\s+up|research|check\s+how|review\s+later|takeaway|question\s*:)\b",
+            lower,
+        )
+    )
+    if (
+        has_active_link
+        and not is_task_plan
+        and not is_timer_cmd
+        and not studied_m
+        and not watchlist.has_explicit_watchlist_intent(text)
+        and not _wants_explicit_separate_note(text)
+        and is_active_note_remark
+    ):
+        tags_match = re.search(
+            r"tags?\s*[:\-]?\s*([a-zA-Z0-9,\s_-]+)$", text, flags=re.IGNORECASE
+        )
+        tags = (
+            [t.strip() for t in re.split(r"[\s,]+", tags_match.group(1)) if t.strip()]
+            if tags_match
+            else []
+        )
+        clean_item = re.sub(
+            r"^(?:okay|so|hey)?\s*(?:note|notes|question|takeaway)\s*:\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        is_chk = bool(
+            re.search(
+                r"\b(?:remember\s+to|look\s+up|research|check\s+how|review\s+later)\b",
+                lower,
+            )
+        )
+        append_payload: dict[str, Any] = {"add_tags": tags}
+        if active_timer.get("task_id") is not None:
+            append_payload["task_id"] = int(active_timer["task_id"])
+        else:
+            append_payload["note_id"] = int(active_timer["note_id"])
+        if is_chk:
+            clean_chk = (
+                re.sub(
+                    r"^(?:okay|so|hey)?\s*remember\s+to\s+",
+                    "",
+                    clean_item,
+                    flags=re.IGNORECASE,
+                ).strip()
+                or clean_item
+            )
+            append_payload["checklist_items"] = [clean_chk]
+        else:
+            append_payload["text"] = clean_item or text
+        res = tools.execute_tool("append_to_note", append_payload)
+        if res["action_badge"]:
+            actions_taken.append(res["action_badge"])
+        note_obj = (res.get("result") or {}).get("note") or {}
+        return (
+            f"Added to active task note '{note_obj.get('title', 'Task Note')}' (offline mode).",
+            actions_taken,
+            None,
+        )
+
     if not is_task_plan and (
         "note:" in lower
         or "tags:" in lower
@@ -159,7 +269,7 @@ def _offline_agent_fallback(
         )
 
     # Offline study timer controls & past-session logging
-    if re.search(r"\b(timer|pomodoro|stopwatch)\b", lower):
+    if is_timer_cmd:
         if re.search(r"\b(pause)\b", lower):
             res = tools.execute_tool("control_study_timer", {"action": "pause"})
             if res["action_badge"]:
@@ -200,9 +310,6 @@ def _offline_agent_fallback(
             res.get("navigate_to"),
         )
 
-    studied_m = re.search(
-        r"\bstudied\b.*?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b", lower
-    )
     if studied_m:
         val = float(studied_m.group(1))
         mins = val * 60.0 if studied_m.group(2).startswith("h") else val
@@ -331,10 +438,14 @@ async def run_agent_turn(
     model = settings.get("groq_model", "openai/gpt-oss-120b")
     default_unit = settings.get("weight_unit", "kg")
     calendar_ctx = _build_calendar_context()
+    active_timer = db.get_timer_state()
+    active_focus_ctx = _format_active_focus_context(active_timer)
+    focus_block = f"{active_focus_ctx}\n" if active_focus_ctx else ""
 
     system_prompt = (
         "You are the voice-first personal AI agent inside Personal Life Hub.\n"
         f"{calendar_ctx}\n"
+        f"{focus_block}"
         f"Default gym weight unit: {default_unit}.\n\n"
         "CRITICAL RULES:\n"
         "1. **Clean up voice/Whisper typos**: Spoken transcripts may contain phonetic mistakes "
@@ -352,10 +463,11 @@ async def run_agent_turn(
         "   - If `create_task` / `create_tasks_batch` returns `possible_parents` (uncertain parent link), ask a short question (*\"Do you want to put '<task>' under '<parent title>' or keep it separate?\"*).\n"
         "   - When the user says they finished today's portion of a daily goal (*'I did today's LeetCode'*), mark the matching today task `status='completed'` OR call `update_task(task_id=..., mark_done_today=true)` on the recurring goal.\n"
         "   - Reserve `list_type='want_to_do'` strictly for unscheduled someday ideas with no timeline.\n"
-        "4. **Auto-structure notes**: Whenever saving or updating a note (`create_note`, `append_to_note`, `update_note`), "
+        "4. **Auto-structure notes & active-focus attachment**: Whenever saving or updating a note (`create_note`, `append_to_note`, `update_note`), "
         "NEVER dump raw unformatted voice transcripts. Format `content` in clean Markdown (`##` headings, concise bullet points, "
         "**bold** key terms, `> [!NOTE]` callout for key takeaways, and `- [ ]` research/action items), write a concise 1-2 sentence `summary`, "
         "pick an appropriate `folder` (`Lectures`, `Projects`, `Study`, `Personal`, `Ideas`), and include relevant `tags`. "
+        "When an `[ACTIVE FOCUS SESSION]` is running with a linked task or note, and the user dictates a note, takeaway, reminder, or research question (e.g. 'remember to check backpropagation math', 'note: ...', 'look up X') without asking for a new/separate note, ALWAYS call `append_to_note(task_id=<linked_task_id>, ...)` (or `note_id=<linked_note_id>`), putting follow-ups in `checklist_items` (`- [ ]`). "
         "When the user asks to organize or clean up an existing note, fetch it with `get_note` or `search_notes` and update it via `update_note`.\n"
         "5. **Focus / Study Timer & Daily Study Counting**: Every focus timer (countdown or stopwatch) counts automatically toward today's studying time (and starting a new timer auto-saves any prior running focus timer). When the user starts a timer or logs study time, look up any matching active task via `list_tasks` and link `task_id` (passing `open_timer_view=true` when starting a live timer; defaulting to 25m countdown / 5m break unless specified). Reaching a daily habit's target minutes marks it Done Today automatically.\n"
         "6. **Watchlist & Playlists (STRICT OPT-IN)**: **NEVER** call `upsert_watchlist_item` just because the user says they will watch, want to watch, or plan to watch a lecture, video, course, movie, or show. "
@@ -430,8 +542,34 @@ async def run_agent_turn(
                                 "action_badge": None,
                                 "navigate_to": None,
                             }
+                        elif (
+                            fn_name == "create_note"
+                            and active_timer.get("active")
+                            and (
+                                active_timer.get("task_id") is not None
+                                or active_timer.get("note_id") is not None
+                            )
+                            and not _wants_explicit_separate_note(clean)
+                        ):
+                            out = tools.execute_tool(
+                                "append_to_note",
+                                {
+                                    "task_id": active_timer.get("task_id"),
+                                    "note_id": (
+                                        None
+                                        if active_timer.get("task_id") is not None
+                                        else active_timer.get("note_id")
+                                    ),
+                                    "heading": str(fn_args.get("title") or "").strip(),
+                                    "text": str(fn_args.get("content") or "").strip(),
+                                    "checklist_items": fn_args.get("checklist_items") or [],
+                                    "add_tags": fn_args.get("tags") or [],
+                                },
+                            )
                         else:
                             out = tools.execute_tool(fn_name, fn_args)
+                        if fn_name in ("control_study_timer", "append_to_note", "create_note", "update_task"):
+                            active_timer = db.get_timer_state()
                         if out.get("action_badges"):
                             actions_taken.extend(out["action_badges"])
                         elif out.get("action_badge"):
@@ -463,7 +601,7 @@ async def run_agent_turn(
     else:
         assistant_reply, actions_taken, navigate_target = _offline_agent_fallback(clean, default_unit)
 
-    db.add_agent_message(
+    saved_msg = db.add_agent_message(
         sid,
         "assistant",
         assistant_reply,
@@ -481,6 +619,8 @@ async def run_agent_turn(
     return {
         "session_id": sid,
         "session_title": session["title"],
+        "message_id": saved_msg["id"],
+        "can_undo": any(isinstance(a, dict) and a.get("undo") for a in actions_taken),
         "reply": assistant_reply,
         "is_question": "?" in assistant_reply,
         "actions": actions_taken,
