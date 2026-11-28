@@ -105,13 +105,31 @@ async function api(url, options = {}) {
   return data;
 }
 
-function toast(message, kind = "info") {
+function toast(message, kind = "info", opts = {}) {
   const container = document.getElementById("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
-  el.textContent = message;
+  const span = document.createElement("span");
+  span.textContent = message;
+  el.appendChild(span);
+  if (opts && opts.actionLabel && typeof opts.onAction === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action-btn";
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await opts.onAction();
+      } finally {
+        el.remove();
+      }
+    });
+    el.appendChild(btn);
+  }
   container.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  const ms = opts && opts.durationMs ? opts.durationMs : (opts?.actionLabel ? 6500 : 4200);
+  setTimeout(() => el.remove(), ms);
 }
 
 function isTypingInField(target) {
@@ -365,13 +383,27 @@ function clearVoiceTimers() {
   }
 }
 
+async function undoAgentMessageById(messageId) {
+  const res = await api(`/api/agent/messages/${messageId}/undo`, { method: "POST" });
+  if (res.reverted_count > 0) {
+    toast(`↩ Undid ${res.reverted_count} action${res.reverted_count === 1 ? "" : "s"}`, "info");
+  } else {
+    toast("Nothing left to undo", "info");
+  }
+  await syncTimerState();
+  await renderCurrentView();
+}
+
 async function handleAgentResponse(res, transcriptPrefix = "") {
   if (res.session_id) {
     state.activeSessionId = res.session_id;
   }
   const msg = res.warning ? `${res.reply} (${res.warning})` : res.reply;
   const fullToast = transcriptPrefix ? `🎙️ "${transcriptPrefix}" → ${msg}` : msg;
-  toast(fullToast || "Done!", res.warning ? "error" : "success");
+  const toastOpts = res.can_undo && res.message_id
+    ? { actionLabel: "↩ Undo", onAction: () => undoAgentMessageById(res.message_id) }
+    : {};
+  toast(fullToast || "Done!", res.warning ? "error" : "success", toastOpts);
 
   await syncTimerState();
   if (res.navigate_to && res.navigate_to !== state.view) {
@@ -593,16 +625,117 @@ function taskMetaBadges(t) {
   `;
 }
 
-async function startTimerForTask(task) {
-  if (!task) return;
+function inferTaskTimerMinutes(task) {
+  if (!task) return null;
   let mins = Number(task.daily_target_minutes || 0);
   if (!mins) {
-    const mHr = `${task.frequency || ""} ${task.title || ""}`.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|h)\b/i);
-    const mMin = `${task.frequency || ""} ${task.title || ""}`.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|m)\b/i);
+    const txt = `${task.frequency || ""} ${task.title || ""}`;
+    const mHr = txt.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|h)\b/i);
+    const mMin = txt.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|m)\b/i);
     if (mHr) mins = Math.round(Number(mHr[1]) * 60);
     else if (mMin) mins = Math.round(Number(mMin[1]));
   }
-  if (!mins || mins < 5) mins = state.timerDraft.focusMins || 25;
+  return mins >= 5 ? mins : null;
+}
+
+function buildDailyRolloverHtml(plan, { compact = false } = {}) {
+  const stale = plan?.stale_tasks || [];
+  const habits = plan?.available_habits || [];
+  if (!stale.length && !habits.length) return "";
+  return `
+    <div class="card daily-rollover-banner">
+      <div class="card-header" style="margin-bottom:8px;">
+        <h2 class="card-title">☀️ Start My Day</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${stale.length ? `<button type="button" class="btn btn-xs btn-primary" data-rollover-move-all="1">→ Move All to Today (${stale.length})</button>` : ""}
+          ${habits.length ? `<button type="button" class="btn btn-xs btn-gym" data-rollover-pull-all="1">⚡ Pull All Into Today (${habits.length})</button>` : ""}
+        </div>
+      </div>
+      ${
+        stale.length
+          ? `<div style="margin-bottom:${habits.length ? "10px" : "0"};">
+              <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">Unfinished from earlier days:</div>
+              <div class="item-list" style="gap:6px;">
+                ${(compact ? stale.slice(0, 4) : stale)
+                  .map(
+                    (st) => `
+                  <div class="rollover-row">
+                    <div class="row-main">
+                      <span style="font-size:13px;font-weight:600;">${esc(st.title)}</span>
+                      <span class="badge" style="margin-left:6px;">Due ${esc(st.due_date)}</span>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-xs btn-ghost" data-rollover-move="${st.id}">→ Today</button>
+                      <button type="button" class="btn btn-xs btn-gym" data-rollover-done="${st.id}" title="Mark completed">✓ Done</button>
+                    </div>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        habits.length
+          ? `<div>
+              <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Pull everyday General goals into Today:</div>
+              <div class="habit-pull-pills">
+                ${(compact ? habits.slice(0, 6) : habits)
+                  .map((hb) => {
+                    const m = inferTaskTimerMinutes(hb);
+                    return `<button type="button" class="mode-pill" data-rollover-pull="${hb.id}">+ ${esc(hb.title)}${m ? ` (${m}m)` : ""}</button>`;
+                  })
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function bindDailyRolloverHandlers(containerEl, plan, onUpdated) {
+  containerEl.querySelector("[data-rollover-move-all]")?.addEventListener("click", async () => {
+    const ids = (plan?.stale_tasks || []).map((t) => t.id);
+    if (!ids.length) return;
+    await api("/api/tasks/rollover", { method: "POST", body: { move_to_today_ids: ids } });
+    toast(`Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to Today`, "success");
+    await onUpdated();
+  });
+  containerEl.querySelector("[data-rollover-pull-all]")?.addEventListener("click", async () => {
+    const ids = (plan?.available_habits || []).map((t) => t.id);
+    if (!ids.length) return;
+    await api("/api/tasks/rollover", { method: "POST", body: { pull_habit_ids: ids } });
+    toast(`Pulled ${ids.length} everyday goal${ids.length === 1 ? "" : "s"} into Today`, "success");
+    await onUpdated();
+  });
+  containerEl.querySelectorAll("[data-rollover-move]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/tasks/rollover", { method: "POST", body: { move_to_today_ids: [Number(btn.dataset.rolloverMove)] } });
+      toast("Moved to Tasks for Today", "success");
+      await onUpdated();
+    });
+  });
+  containerEl.querySelectorAll("[data-rollover-done]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/tasks/rollover", { method: "POST", body: { complete_ids: [Number(btn.dataset.rolloverDone)] } });
+      toast("Marked completed!", "success");
+      await onUpdated();
+    });
+  });
+  containerEl.querySelectorAll("[data-rollover-pull]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/tasks/rollover", { method: "POST", body: { pull_habit_ids: [Number(btn.dataset.rolloverPull)] } });
+      toast("Added to Tasks for Today", "success");
+      await onUpdated();
+    });
+  });
+}
+
+async function startTimerForTask(task) {
+  if (!task) return;
+  const mins = inferTaskTimerMinutes(task) || state.timerDraft.focusMins || 25;
+  state.timerDraft.notes = "";
 
   const res = await api("/api/timer/control", {
     method: "POST",
@@ -614,7 +747,7 @@ async function startTimerForTask(task) {
       subject: task.category || "Study",
       topic: task.title,
       task_id: task.id,
-      note_id: state.timerDraft.noteId ? Number(state.timerDraft.noteId) : null,
+      note_id: task.note_id ? Number(task.note_id) : null,
     },
   });
   setTimerState(res.state);
@@ -632,23 +765,40 @@ async function startTimerForTask(task) {
 async function renderHub() {
   const data = await api("/api/dashboard");
   state.dashboard = data;
+  if (data.timer) setTimerState(data.timer);
   state.studyLoggedTodaySeconds = Number(data.study?.today_logged_seconds ?? data.study?.today_seconds ?? 0);
   state.studyTodaySessionsCount = Number(data.study?.today_sessions_count || 0);
   document.getElementById("sidebar-today").textContent = formatTodayLabel(data.today);
 
   const el = document.getElementById("view-hub");
+  const dailyPlan = data.daily_plan || { stale_tasks: [], available_habits: [] };
+  const showHubRollover =
+    (dailyPlan.stale_tasks || []).length > 0 ||
+    (data.daily_tasks.length === 0 && (dailyPlan.available_habits || []).length > 0);
+  const hubRolloverHtml = showHubRollover ? buildDailyRolloverHtml(dailyPlan, { compact: true }) : "";
+
   const taskHtml = data.daily_tasks.length
     ? data.daily_tasks
-        .map(
-          (t) => `
+        .map((t) => {
+          const isFocusing = Boolean(
+            state.timerState?.active &&
+            state.timerState?.phase === "focus" &&
+            Number(state.timerState?.task_id) === Number(t.id)
+          );
+          const mins = inferTaskTimerMinutes(t);
+          const timerBtn = isFocusing
+            ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Currently timed — open Focus Timer">⏱️ Focusing</button>`
+            : `<button type="button" class="btn btn-xs btn-ghost" data-hub-study="${t.id}" title="Start Focus Timer linked to this task &amp; its note">▶ ${mins ? `${mins}m` : "Focus"}</button>`;
+          return `
       <div class="list-row">
         <button type="button" class="status-btn ${esc(t.status)}" data-hub-cycle="${t.id}" data-cur="${esc(t.status)}" title="Cycle: Not Started → Partial → Completed">${taskStatusIcon(t.status)}</button>
         <div class="row-main">
           <div class="row-title">${esc(t.title)}</div>
           <div class="row-meta">${taskMetaBadges(t)}</div>
         </div>
-      </div>`
-        )
+        <div class="row-actions">${timerBtn}</div>
+      </div>`;
+        })
         .join("")
     : `<div class="empty-state">All caught up on active tasks!</div>`;
 
@@ -750,6 +900,8 @@ async function renderHub() {
       </div>
     </div>
 
+    ${hubRolloverHtml}
+
     <div class="grid-2">
       <div class="card">
         <div class="card-header">
@@ -804,6 +956,18 @@ async function renderHub() {
     });
   });
   updateTimerDomInPlace();
+  if (showHubRollover) {
+    bindDailyRolloverHandlers(el, dailyPlan, renderHub);
+  }
+  el.querySelectorAll("[data-hub-study]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const taskObj = data.daily_tasks.find((x) => Number(x.id) === Number(btn.dataset.hubStudy));
+      await startTimerForTask(taskObj);
+    });
+  });
+  el.querySelectorAll("[data-jump-active-timer]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView("timer"));
+  });
   el.querySelectorAll("[data-hub-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/api/tasks/${btn.dataset.hubPromote}`, { method: "PATCH", body: { list_type: "daily" } });
@@ -832,9 +996,10 @@ async function renderHub() {
 // ---------------------------------------------------------------------------
 
 async function renderTasks() {
-  const [{ items }, timerData] = await Promise.all([
+  const [{ items }, timerData, dailyPlan] = await Promise.all([
     api("/api/tasks"),
     api("/api/timer"),
+    api("/api/tasks/daily-plan"),
   ]);
   state.tasks = items;
   if (timerData?.state) setTimerState(timerData.state);
@@ -897,8 +1062,16 @@ async function renderTasks() {
       ? `<button type="button" class="btn btn-xs btn-ghost" data-add-child="${t.id}" title="Add a to-do under this goal for today">+ Today</button>`
       : "";
 
+    const isFocusingThis = Boolean(
+      state.timerState?.active &&
+      state.timerState?.phase === "focus" &&
+      Number(state.timerState?.task_id) === Number(t.id)
+    );
+    const inferredMins = inferTaskTimerMinutes(t);
     const studyBtn = !isWant && !t.done
-      ? `<button type="button" class="btn btn-xs btn-ghost" data-study-task="${t.id}" title="Start Focus Timer linked to this task">⏱️</button>`
+      ? (isFocusingThis
+          ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Currently timed — open Focus Timer">⏱️ Focusing</button>`
+          : `<button type="button" class="btn btn-xs btn-ghost" data-study-task="${t.id}" title="Start Focus Timer linked to this task &amp; its note">▶ ${inferredMins ? `${inferredMins}m` : "Focus"}</button>`)
       : "";
 
     const hasLinkedNote = Boolean(t.note_id);
@@ -1104,6 +1277,7 @@ async function renderTasks() {
       ${
         isTodayTab
           ? `
+            ${buildDailyRolloverHtml(dailyPlan)}
             <div class="card">
               <div class="card-header">
                 <h2 class="card-title">📌 Tasks for Today <span class="badge badge-accent">${todayTasks.filter((x) => !x.done).length} open</span></h2>
@@ -1384,6 +1558,14 @@ async function renderTasks() {
       await startTimerForTask(taskObj);
     });
   });
+
+  el.querySelectorAll("[data-jump-active-timer]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView("timer"));
+  });
+
+  if (isTodayTab) {
+    bindDailyRolloverHandlers(el, dailyPlan, renderTasks);
+  }
 
   el.querySelectorAll("[data-add-child]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -2671,7 +2853,9 @@ function updateTimerDomInPlace() {
     pill.classList.toggle("paused", live.active && live.paused);
     pill.classList.toggle("break", live.active && live.phase === "break");
     pillReadout.textContent = clockStr;
-    const subj = state.timerState?.subject || "Study";
+    const subj = state.timerState?.task_title
+      ? state.timerState.task_title.slice(0, 28)
+      : (state.timerState?.subject || "Study");
     pillSubj.textContent = live.phase === "break" ? "Break" : subj;
   }
 
@@ -2909,6 +3093,41 @@ async function renderTimer() {
           }
         </div>
 
+        ${
+          t.active && (t.task_id || t.note_id)
+            ? `
+              <div class="timer-active-context">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="font-size:12.5px;">
+                    ${t.task_title ? `<strong>🎯 Focusing:</strong> ${esc(t.task_title)}` : ""}
+                    ${t.task_title ? " · " : ""}
+                    ${
+                      t.note_id
+                        ? `<span style="color:var(--accent-hover);">📝 ${esc(t.note_title)}</span>`
+                        : `<span style="color:var(--muted);">📝 Auto-creates &amp; links task note on first save</span>`
+                    }
+                  </div>
+                  ${
+                    t.note_id
+                      ? `<button id="timer-ctx-open-note" type="button" class="btn btn-xs btn-ghost">Open Note ↗</button>`
+                      : ""
+                  }
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);">
+                  🎙️ <code>Ctrl+Shift+Space</code> voice notes automatically save into this active task's note
+                </div>
+                <form id="timer-quick-note-form" class="inline-form" style="margin:0;">
+                  <input id="timer-quick-note-input" class="input grow" type="text" placeholder="Save note or research follow-up to this active task…" required />
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;">
+                    <input id="timer-quick-note-chk" type="checkbox" /> Research item
+                  </label>
+                  <button type="submit" class="btn btn-xs btn-primary">Save to Note</button>
+                </form>
+              </div>
+            `
+            : ""
+        }
+
         <div class="timer-subject-pills">
           ${subjects
             .slice(0, 8)
@@ -3131,7 +3350,26 @@ async function renderTimer() {
   topicEl?.addEventListener("change", syncMetaIfRunning);
   taskEl?.addEventListener("change", async () => {
     state.timerDraft.taskId = taskEl.value;
+    const selectedTask = openTasks.find((tk) => String(tk.id) === String(taskEl.value));
+    if (selectedTask) {
+      if (selectedTask.note_id) {
+        state.timerDraft.noteId = String(selectedTask.note_id);
+        if (noteEl) noteEl.value = String(selectedTask.note_id);
+      } else {
+        state.timerDraft.noteId = "";
+        if (noteEl) noteEl.value = "";
+      }
+      if (!t.active) {
+        if (!state.timerDraft.topic) {
+          state.timerDraft.topic = selectedTask.title;
+          if (topicEl) topicEl.value = selectedTask.title;
+        }
+        const m = inferTaskTimerMinutes(selectedTask);
+        if (m) state.timerDraft.focusMins = m;
+      }
+    }
     await syncMetaIfRunning();
+    renderTimer();
   });
   noteEl?.addEventListener("change", async () => {
     state.timerDraft.noteId = noteEl.value;
@@ -3152,6 +3390,33 @@ async function renderTimer() {
     state.activeNoteId = Number(state.timerDraft.noteId);
     state.noteEditorMode = "read";
     switchView("notes");
+  });
+
+  el.querySelector("#timer-ctx-open-note")?.addEventListener("click", () => {
+    const nid = state.timerState?.note_id || state.timerDraft.noteId;
+    if (!nid) return;
+    state.notesFolder = "all";
+    state.notesTag = "";
+    state.notesQuery = "";
+    state.noteDraft = null;
+    state.activeNoteId = Number(nid);
+    state.noteEditorMode = "read";
+    switchView("notes");
+  });
+
+  el.querySelector("#timer-quick-note-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = el.querySelector("#timer-quick-note-input");
+    const chk = el.querySelector("#timer-quick-note-chk");
+    const txt = inp?.value.trim() || "";
+    if (!txt) return;
+    const res = await api("/api/timer/quick-note", {
+      method: "POST",
+      body: { text: txt, as_checklist: Boolean(chk?.checked) },
+    });
+    if (res?.state) setTimerState(res.state);
+    toast(`📝 Saved to ${res?.note?.title || "task note"}!`, "success");
+    await renderTimer();
   });
 
   // Start / Pause / Resume / Finish & Save / Skip Break / Cancel controls
@@ -4380,8 +4645,16 @@ async function renderAsk() {
           ${
             messages.length
               ? messages
-                  .map(
-                    (m) => `
+                  .map((m) => {
+                    const canUndoMsg =
+                      m.role === "assistant" &&
+                      Array.isArray(m.actions) &&
+                      m.actions.some((a) => a && a.undo && !a.undone);
+                    const wasUndoneMsg =
+                      m.role === "assistant" &&
+                      Array.isArray(m.actions) &&
+                      m.actions.some((a) => a && a.undone);
+                    return `
                   <div class="chat-bubble ${esc(m.role)}">
                     <div class="chat-meta">
                       <strong>${m.role === "user" ? (m.source === "voice" ? "🎙️ You" : "You") : "🤖 Agent"}</strong>
@@ -4389,6 +4662,13 @@ async function renderAsk() {
                       ${
                         m.role === "assistant"
                           ? `<button type="button" class="btn btn-xs btn-ghost" data-replay-tts="${esc(m.content)}" title="Speak reply">🔊</button>`
+                          : ""
+                      }
+                      ${
+                        canUndoMsg
+                          ? `<button type="button" class="btn btn-xs btn-ghost" data-undo-msg="${m.id}" title="Undo actions from this turn">↩ Undo</button>`
+                          : wasUndoneMsg
+                          ? `<span class="badge">Undone</span>`
                           : ""
                       }
                     </div>
@@ -4399,14 +4679,14 @@ async function renderAsk() {
                             ${m.actions
                               .map(
                                 (a) =>
-                                  `<button type="button" class="action-chip" data-chip-domain="${esc(a.domain || "")}" data-chip-id="${a.item_id ?? ""}">${esc(a.label)}</button>`
+                                  `<button type="button" class="action-chip" style="${a.undone ? "opacity:0.45;text-decoration:line-through;" : ""}" data-chip-domain="${esc(a.domain || "")}" data-chip-id="${a.item_id ?? ""}">${esc(a.label)}</button>`
                               )
                               .join("")}
                           </div>`
                         : ""
                     }
-                  </div>`
-                  )
+                  </div>`;
+                  })
                   .join("")
               : `
                 <div class="empty-state" style="text-align:left;padding:10px 4px;">
@@ -4516,6 +4796,12 @@ async function renderAsk() {
 
   el.querySelectorAll("[data-replay-tts]").forEach((btn) => {
     btn.addEventListener("click", () => playAgentSpeech(btn.dataset.replayTts, true, true));
+  });
+
+  el.querySelectorAll("[data-undo-msg]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await undoAgentMessageById(Number(btn.dataset.undoMsg));
+    });
   });
 
   el.querySelectorAll("[data-chip-domain]").forEach((chip) => {
