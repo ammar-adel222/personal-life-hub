@@ -4885,15 +4885,20 @@ async function renderSettings() {
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">⌨️ Global Voice Hotkey &amp; Background Tray</h2>
-          <span class="badge ${globalVoice.hotkey_registered ? "badge-gym" : ""}">
-            ${
-              globalVoice.hotkey_registered
-                ? `Active: ${esc(globalVoice.hotkey)}`
-                : globalVoice.hotkey_error
-                ? esc(globalVoice.hotkey_error)
-                : "Runs in desktop app"
-            }
-          </span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="badge ${settings.launch_at_startup ? "badge-gym" : ""}">
+              ${settings.launch_at_startup ? "🚀 Startup: On" : "Startup: Off"}
+            </span>
+            <span class="badge ${globalVoice.hotkey_registered ? "badge-gym" : ""}">
+              ${
+                globalVoice.hotkey_registered
+                  ? `Active: ${esc(globalVoice.hotkey)}`
+                  : globalVoice.hotkey_error
+                  ? esc(globalVoice.hotkey_error)
+                  : "Runs in desktop app"
+              }
+            </span>
+          </div>
         </div>
 
         <div class="field-group">
@@ -4912,6 +4917,14 @@ async function renderSettings() {
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;">
+          <label class="check-row">
+            <input id="set-launch-startup" type="checkbox" ${settings.launch_at_startup ? "checked" : ""} />
+            🚀 Launch Personal Life Hub automatically when Windows starts
+          </label>
+          <label class="check-row">
+            <input id="set-start-minimized" type="checkbox" ${settings.start_minimized_on_boot !== false ? "checked" : ""} />
+            Start minimized in the System Tray on Windows login (keeps global hotkey ready silently)
+          </label>
           <label class="check-row">
             <input id="set-minimize-tray" type="checkbox" ${settings.minimize_to_tray ? "checked" : ""} />
             Hide to System Tray when closing window (keeps global hotkey alive; right-click tray icon → Exit to quit)
@@ -5198,6 +5211,8 @@ async function renderSettings() {
       tts_provider: el.querySelector("#set-tts-provider").value,
       tts_voice: el.querySelector("#set-tts-voice").value,
       global_hotkey: el.querySelector("#set-global-hotkey").value.trim(),
+      launch_at_startup: Boolean(el.querySelector("#set-launch-startup")?.checked),
+      start_minimized_on_boot: Boolean(el.querySelector("#set-start-minimized")?.checked),
       minimize_to_tray: el.querySelector("#set-minimize-tray").checked,
       floating_indicator: el.querySelector("#set-floating-pill").checked,
       sound_feedback: el.querySelector("#set-sound-feedback").checked,
@@ -5323,6 +5338,33 @@ async function renderSettings() {
 
   el.querySelector("#set-open-data").addEventListener("click", async () => {
     await api("/api/system/open-data-dir", { method: "POST" });
+  });
+
+  const applyStartupToggle = async () => {
+    try {
+      const enabled = Boolean(el.querySelector("#set-launch-startup")?.checked);
+      const minimized = Boolean(el.querySelector("#set-start-minimized")?.checked);
+      await api("/api/settings", {
+        method: "PATCH",
+        body: { launch_at_startup: enabled, start_minimized_on_boot: minimized },
+      });
+      await refreshSettingsBadge();
+      toast(
+        enabled
+          ? `🚀 Added to Windows Startup (${minimized ? "tray minimized" : "window visible"})`
+          : "Removed from Windows Startup",
+        "info"
+      );
+      await renderSettings();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+  el.querySelector("#set-launch-startup")?.addEventListener("change", applyStartupToggle);
+  el.querySelector("#set-start-minimized")?.addEventListener("change", async () => {
+    if (el.querySelector("#set-launch-startup")?.checked) {
+      await applyStartupToggle();
+    }
   });
 
   el.querySelector("#set-save-btn").addEventListener("click", async () => {

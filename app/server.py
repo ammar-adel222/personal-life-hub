@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import agent, ai, cloud_sync, db, desktop_host, dialogs, notes_sync, tts, voice, watchlist
+from app import agent, ai, cloud_sync, db, desktop_host, dialogs, notes_sync, startup, tts, voice, watchlist
 from app.config import (
     get_data_dir,
     get_media_dir,
@@ -297,6 +297,8 @@ class SettingsUpdate(BaseModel):
     minimize_to_tray: bool | None = None
     floating_indicator: bool | None = None
     sound_feedback: bool | None = None
+    launch_at_startup: bool | None = None
+    start_minimized_on_boot: bool | None = None
     cloud_folder: str | None = None
     cloud_auto_sync: bool | None = None
     cloud_sync_notes: bool | None = None
@@ -1553,9 +1555,23 @@ async def post_voice_tts(payload: TTSPayload) -> Response:
 # Settings & System Utilities
 # ---------------------------------------------------------------------------
 
+def _enriched_public_settings() -> dict[str, Any]:
+    pub = get_public_settings()
+    st = startup.get_startup_status()
+    pub["launch_at_startup"] = st["enabled"]
+    pub["startup_supported"] = st["supported"]
+    pub["startup_shortcut_path"] = st["shortcut_path"]
+    return pub
+
+
+@app.get("/api/system/startup")
+def get_system_startup() -> dict[str, Any]:
+    return startup.get_startup_status()
+
+
 @app.get("/api/settings")
 def get_settings() -> dict[str, Any]:
-    return get_public_settings()
+    return _enriched_public_settings()
 
 
 @app.patch("/api/settings")
@@ -1572,10 +1588,20 @@ def patch_settings(payload: SettingsUpdate) -> dict[str, Any]:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         patch["global_hotkey"] = hk
-    update_settings(patch)
+    updated = update_settings(patch)
     if "global_hotkey" in patch:
         desktop_host.host.reload_hotkey(patch["global_hotkey"])
-    return get_public_settings()
+    if "launch_at_startup" in patch or (
+        "start_minimized_on_boot" in patch and startup.is_startup_enabled()
+    ):
+        try:
+            startup.set_startup_enabled(
+                bool(updated["launch_at_startup"]),
+                start_minimized=bool(updated.get("start_minimized_on_boot", True)),
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enriched_public_settings()
 
 
 @app.post("/api/system/pick-folder")

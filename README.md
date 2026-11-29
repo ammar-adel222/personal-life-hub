@@ -31,8 +31,9 @@ flowchart LR
   - **Mid-Lecture Note Appending**: Pause a lecture, tap Speak, and add concepts or `- [ ]` research-later items straight onto the active lecture note.
   - **Pure-Python RMS Silence Auto-Stop**: Automatically detects when you finish speaking and submits hands-free (with an optional **Continuous Loop** toggle).
   - **Smart TTS Replies**: Uses **Groq Orpheus** (`canopylabs/orpheus-v1-english`) with automatic fallback to built-in Windows/Edge speech, defaulting to **Questions & Clarifications Only** (configurable to *All Replies* or *Muted*).
-- **⌨️ System-Wide Global Hotkey (`Ctrl+Shift+Space`), Background Tray & Floating Pill**:
+- **⌨️ System-Wide Global Hotkey (`Ctrl+Shift+Space`), Windows Startup, Background Tray & Floating Pill**:
   - **Capture From Anywhere**: Press the customizable global hotkey (`Ctrl+Shift+Space` by default) while in another app or minimized to the system tray — no need to focus or open the window first.
+  - **Launch with Windows (`--minimized` Tray Boot)**: Toggle **Launch automatically when Windows starts** in Settings (`Alt+0`) to add `Personal Life Hub.lnk` to your Windows Startup folder, booting silently into the System Tray so `Ctrl+Shift+Space` works immediately after sign-in.
   - **Background System Tray & Audio Chimes**: Closing the window hides cleanly to the Windows notification tray with right-click controls (**Open**, **Toggle Voice Recording**, **Exit**) and gentle start/stop/done/error `winsound` chimes.
   - **Non-Focus-Stealing Floating Pill**: A compact always-on-top Win32 indicator shows live recording duration and AI status without interrupting your active window.
 - **✅ Two-Tab Tasks (`Tasks for Today` & `Tasks in General`), Progress Bars, Day Checkboxes & Connected Notes**:

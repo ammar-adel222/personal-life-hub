@@ -92,6 +92,7 @@ def _try_focus_via_runtime_file() -> bool:
 
 def main() -> int:
     smoke_mode = "--smoke-test" in sys.argv
+    start_minimized = "--minimized" in sys.argv
     temp_smoke_dir: str | None = None
     if smoke_mode and not os.environ.get("LIFEHUB_DATA_DIR"):
         temp_smoke_dir = tempfile.mkdtemp(prefix="lifehub_smoke_")
@@ -146,6 +147,7 @@ def main() -> int:
             width=1280,
             height=840,
             min_size=(940, 620),
+            hidden=start_minimized,
             background_color="#0d1017",
         )
         dialogs.set_active_window(window)

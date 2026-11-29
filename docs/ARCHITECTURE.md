@@ -193,6 +193,7 @@ When running via `run_app.py` (skipped cleanly under `--smoke-test`), `DesktopHo
 1. **System-Wide Hotkey (`RegisterHotKey` + `MOD_NOREPEAT`)**: Parses hotkey strings such as `ctrl+shift+space` into Win32 modifier/VK codes and toggles hands-free recording from any focused app, playing subtle `winsound` feedback chimes (`start` / `stop` / `done` / `error`). Hotkey edits in `PATCH /api/settings` post `WM_RELOAD_HOTKEY` live without restarting the app.
 2. **System Tray (`Shell_NotifyIconW`)**: Uses a Pillow-generated indigo `tray.ico` saved in `%LOCALAPPDATA%\PersonalLifeHub\`. With `minimize_to_tray=true`, clicking the window close button (`window.events.closing`) returns `False` and defers `window.hide()`, keeping the tray menu (**Open**, **Toggle Recording**, **Exit**) active in the background.
 3. **Floating Indicator Pill (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)**: Displays a small rounded GDI pill at top-center while recording, transcribing, or summarizing — without stealing keyboard focus from lectures, editors, or games. State is also exposed over `/api/voice/global-state` so the frontend stays synchronized.
+4. **Windows Startup Auto-Launch (`app/startup.py`, `run_app.py --minimized`)**: Managing `launch_at_startup` / `start_minimized_on_boot` in Settings (`GET /api/system/startup`, `PATCH /api/settings`) creates or removes `Personal Life Hub.lnk` in Windows Startup pointing to `.venv\Scripts\pythonw.exe run_app.py --minimized` (`hidden=start_minimized` on WebView2 startup so the tray & hotkey load silently).
 
 ---
 
