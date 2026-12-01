@@ -21,11 +21,306 @@ def _build_calendar_context() -> str:
     now = datetime.now()
     rows = [f"Today: {now.strftime('%A, %Y-%m-%d')}"]
     upcoming = []
-    for delta in range(1, 15):
+    for delta in (1, 2, 3, 4, 5, 6, 7, 10, 14):
         dt = now + timedelta(days=delta)
         upcoming.append(f"+{delta}d={dt.strftime('%a %Y-%m-%d')}")
-    rows.append("Upcoming 14 days: " + ", ".join(upcoming))
+    rows.append("Upcoming: " + ", ".join(upcoming))
     return "\n".join(rows)
+
+
+_WORD_NUM_MAP: dict[str, float] = {
+    "a": 1.0,
+    "an": 1.0,
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+    "seven": 7.0,
+    "eight": 8.0,
+    "nine": 9.0,
+    "ten": 10.0,
+    "eleven": 11.0,
+    "twelve": 12.0,
+    "fifteen": 15.0,
+    "twenty": 20.0,
+    "twenty-five": 25.0,
+    "thirty": 30.0,
+    "thirty-five": 35.0,
+    "forty": 40.0,
+    "forty-five": 45.0,
+    "fifty": 50.0,
+    "fifty-five": 55.0,
+    "sixty": 60.0,
+    "seventy": 70.0,
+    "seventy-five": 75.0,
+    "eighty": 80.0,
+    "ninety": 90.0,
+    "hundred": 100.0,
+}
+_TENS_MAP = {
+    "twenty": 20.0,
+    "thirty": 30.0,
+    "forty": 40.0,
+    "fifty": 50.0,
+    "sixty": 60.0,
+    "seventy": 70.0,
+    "eighty": 80.0,
+    "ninety": 90.0,
+}
+_ONES_MAP = {
+    "one": 1.0,
+    "two": 2.0,
+    "three": 3.0,
+    "four": 4.0,
+    "five": 5.0,
+    "six": 6.0,
+    "seven": 7.0,
+    "eight": 8.0,
+    "nine": 9.0,
+}
+_NUM_WORD_PATTERN = (
+    r"(?:(?:one|a)[\s-]+hundred(?:[\s-]+(?:and[\s-]+)?"
+    r"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine))?"
+    r"|eleven|twelve|fifteen|ten|one|two|three|four|five|six|seven|eight|nine))?"
+    r"|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-]+(?:one|two|three|four|five|six|seven|eight|nine)"
+    r"|twenty-five|thirty-five|forty-five|fifty-five|seventy-five"
+    r"|fifteen|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred"
+    r"|one|two|three|four|five|six|seven|eight|nine|ten|an|a)"
+)
+
+
+def _parse_num_token(tok: str) -> float | None:
+    clean = re.sub(r"\s+", " ", (tok or "").strip().lower())
+    if not clean:
+        return None
+    try:
+        return float(clean)
+    except ValueError:
+        pass
+    if clean in _WORD_NUM_MAP:
+        return _WORD_NUM_MAP[clean]
+    if clean in ("a hundred", "one hundred"):
+        return 100.0
+    m_h = re.match(r"^(?:one\s+|a\s+)?hundred(?:\s+and)?[\s-]+(.+)$", clean)
+    if m_h:
+        sub = _parse_num_token(m_h.group(1))
+        if sub is not None:
+            return 100.0 + sub
+    parts = re.split(r"[\s-]+", clean)
+    if len(parts) == 2 and parts[0] in _TENS_MAP and parts[1] in _ONES_MAP:
+        return _TENS_MAP[parts[0]] + _ONES_MAP[parts[1]]
+    return None
+
+
+def parse_duration_minutes(text: str) -> float | None:
+    """Parse spoken or typed durations ('60-minute', 'one hour', 'half an hour', '1h 30m') into minutes."""
+    lower = (text or "").lower()
+    if not lower.strip():
+        return None
+
+    m_and_half = re.search(
+        r"\b(\d+(?:\.\d+)?|one|two|three|four|an?)[\s-]+and[\s-]+a[\s-]+half[\s-]+(?:hours?|hrs?|hr)\b",
+        lower,
+    )
+    if m_and_half:
+        base = _parse_num_token(m_and_half.group(1))
+        if base is not None and base > 0:
+            return round((base + 0.5) * 60.0, 2)
+
+    m_combo = re.search(
+        r"\b(\d+(?:\.\d+)?|one|two|three|four|an?)[\s-]+(?:hours?|hrs?|hr|h)[\s,]+(?:and[\s,]+)?(\d+(?:\.\d+)?|thirty|fifteen|forty[\s-]+five|twenty[\s-]+five)[\s-]+(?:minutes?|mins?|min|m)\b",
+        lower,
+    )
+    if m_combo:
+        hrs = _parse_num_token(m_combo.group(1))
+        mins = _parse_num_token(m_combo.group(2))
+        if hrs is not None and mins is not None:
+            total = hrs * 60.0 + mins
+            if total > 0:
+                return round(total, 2)
+
+    if re.search(r"\bhalf[\s-]+(?:an[\s-]+)?hour\b", lower):
+        return 30.0
+    if re.search(r"\bthree[\s-]+quarters?[\s-]+(?:of[\s-]+an[\s-]+)?hour\b", lower):
+        return 45.0
+    if re.search(r"\bquarter[\s-]+(?:of[\s-]+an[\s-]+)?hour\b", lower):
+        return 15.0
+
+    m_digits = re.search(
+        r"\b(\d+(?:\.\d+)?)[\s-]*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\b",
+        lower,
+    )
+    if m_digits:
+        val = float(m_digits.group(1))
+        total = val * 60.0 if m_digits.group(2).startswith("h") else val
+        if total > 0:
+            return round(total, 2)
+
+    m_words = re.search(
+        rf"\b({_NUM_WORD_PATTERN})[\s-]+(hours?|hrs?|hr|minutes?|mins?|min)\b",
+        lower,
+    )
+    if m_words:
+        word_tok = m_words.group(1).strip().lower()
+        unit = m_words.group(2).strip().lower()
+        # Avoid false positives like "wait a minute" -> only allow "a"/"an" for hours
+        if not (word_tok in ("a", "an") and not unit.startswith("h")):
+            val = _parse_num_token(word_tok)
+            if val is not None and val > 0:
+                total = val * 60.0 if unit.startswith("h") else val
+                return round(total, 2)
+
+    # Common Whisper phonetic slip for "one hour timer" ("on our timer")
+    if re.search(r"\b(?:one|an|a|on)[\s-]+our[\s-]+timer\b", lower):
+        return 60.0
+
+    return None
+
+
+def _compact_task_for_llm(t: dict[str, Any], include_steps: bool = True) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": t["id"],
+        "title": t["title"],
+        "list_type": t["list_type"],
+        "status": t["status"],
+        "is_today_task": t.get("is_today_task", False),
+    }
+    for k in (
+        "due_date",
+        "timeline",
+        "frequency",
+        "parent_task_id",
+        "parent_task_title",
+        "is_recurring",
+        "target_days",
+        "days_completed",
+        "done_today",
+        "daily_target_minutes",
+        "effective_progress_mode",
+        "progress_percent",
+        "note_id",
+        "note_title",
+        "study_seconds_today",
+    ):
+        v = t.get(k)
+        if v not in (None, "", 0, False):
+            out[k] = v
+    if include_steps and t.get("checklist_items"):
+        out["checklist_items"] = [
+            {"id": c["id"], "text": c["text"], "done": c["done"]}
+            for c in t["checklist_items"][:20]
+        ]
+    return out
+
+
+def _compact_tool_result_for_llm(tool_name: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Shrink verbose DB payloads before feeding back to Groq (keeps tool output under TPM caps)."""
+    if not isinstance(result, dict):
+        return result
+
+    if tool_name == "get_today_overview":
+        st = result.get("study") or {}
+        dp = result.get("daily_plan") or {}
+        t_cur = result.get("timer") or result.get("active_timer") or {}
+        out: dict[str, Any] = {
+            "today": result.get("today"),
+            "gym": result.get("gym"),
+            "art": result.get("art"),
+            "timer": {
+                k: t_cur.get(k)
+                for k in ("active", "paused", "mode", "phase", "subject", "topic", "task_id", "note_id", "target_seconds", "elapsed_seconds")
+                if t_cur.get(k) not in (None, "", 0, False)
+            },
+            "study": {
+                k: st.get(k)
+                for k in ("today_minutes", "week_hours", "streak_days", "today_sessions_count")
+                if st.get(k) is not None
+            },
+            "daily_tasks": [_compact_task_for_llm(t) for t in (result.get("daily_tasks") or [])[:10]],
+            "want_to_do": [
+                {"id": w["id"], "title": w["title"]}
+                for w in (result.get("want_to_do") or [])[:6]
+            ],
+            "daily_plan": {
+                "stale_tasks": [_compact_task_for_llm(t, False) for t in (dp.get("stale_tasks") or [])[:6]],
+                "available_habits": [_compact_task_for_llm(t, False) for t in (dp.get("available_habits") or [])[:6]],
+            },
+            "recent_notes": [
+                {
+                    "id": n["id"],
+                    "title": n["title"],
+                    "folder": n.get("folder", ""),
+                    "summary": (n.get("summary") or "")[:120],
+                    "tags": n.get("tags") or [],
+                }
+                for n in (result.get("recent_notes") or [])[:6]
+            ],
+            "playing_games": [
+                {"id": g["id"], "title": g["title"], "status": g["status"]}
+                for g in (result.get("playing_games") or [])[:5]
+            ],
+            "art_wips": [
+                {"id": a["id"], "title": a["title"], "status": a["status"]}
+                for a in (result.get("art_wips") or [])[:5]
+            ],
+        }
+        if len(json.dumps(out, ensure_ascii=False)) > 3400:
+            out["daily_tasks"] = [_compact_task_for_llm(t, False) for t in (result.get("daily_tasks") or [])[:6]]
+            out.pop("want_to_do", None)
+            out.pop("daily_plan", None)
+        if len(json.dumps(out, ensure_ascii=False)) > 3400:
+            out["recent_notes"] = out.get("recent_notes", [])[:3]
+        return out
+
+    out = {}
+    for k, v in result.items():
+        if k == "tasks" and isinstance(v, list):
+            out[k] = [_compact_task_for_llm(t) for t in v[:20]]
+        elif k == "task" and isinstance(v, dict):
+            out[k] = _compact_task_for_llm(v)
+        elif k == "note" and isinstance(v, dict):
+            nc = dict(v)
+            if isinstance(nc.get("content"), str) and len(nc["content"]) > 1200:
+                nc["content"] = nc["content"][:1200] + "…"
+            out[k] = nc
+        elif k == "notes" and isinstance(v, list):
+            trimmed_notes = []
+            for n in v[:15]:
+                if isinstance(n, dict):
+                    nc = dict(n)
+                    if isinstance(nc.get("content"), str) and len(nc["content"]) > 1200:
+                        nc["content"] = nc["content"][:1200] + "…"
+                    trimmed_notes.append(nc)
+            out[k] = trimmed_notes
+        elif k == "recent_sessions" and isinstance(v, list):
+            out[k] = [
+                {
+                    "id": s.get("id"),
+                    "subject": s.get("subject"),
+                    "topic": (s.get("topic") or "")[:60],
+                    "duration_minutes": s.get("duration_minutes"),
+                    "date": s.get("date"),
+                    "task_id": s.get("task_id"),
+                }
+                for s in v[:8]
+            ]
+        elif k == "stats" and isinstance(v, dict):
+            out[k] = {
+                sk: v.get(sk)
+                for sk in ("today_minutes", "today_seconds", "week_hours", "streak_days", "today_sessions_count")
+                if v.get(sk) is not None
+            }
+        else:
+            out[k] = v
+
+    if "tasks" in out and isinstance(out["tasks"], list):
+        if len(json.dumps(out, ensure_ascii=False)) > 3400:
+            out["tasks"] = [_compact_task_for_llm(t, False) for t in result["tasks"][:15]]
+        if len(json.dumps(out, ensure_ascii=False)) > 3400:
+            out["tasks"] = out["tasks"][:10]
+    return out
 
 
 def _format_active_focus_context(timer_state: dict[str, Any]) -> str:
@@ -166,10 +461,12 @@ def _offline_agent_fallback(
         )
         or "next 10 days" in lower
     )
-    is_timer_cmd = bool(re.search(r"\b(timer|pomodoro|stopwatch)\b", lower))
-    studied_m = re.search(
-        r"\bstudied\b.*?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b", lower
+    is_timer_cmd = bool(
+        re.search(r"\b(timer|pomodoro|stopwatch)\b", lower)
+        or re.search(r"\b(?:on|one|an)[\s-]+our\b", lower)
     )
+    studied_m = re.search(r"\bstudied\b", lower)
+    studied_mins = parse_duration_minutes(text) if studied_m else None
     active_timer = db.get_timer_state()
     has_active_link = bool(
         active_timer.get("active")
@@ -285,11 +582,7 @@ def _offline_agent_fallback(
             if res["action_badge"]:
                 actions_taken.append(res["action_badge"])
             return (f"{res['action_badge']['label']} (offline mode).", actions_taken, None)
-        dur_m = re.search(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b", lower)
-        mins = 25.0
-        if dur_m:
-            val = float(dur_m.group(1))
-            mins = val * 60.0 if dur_m.group(2).startswith("h") else val
+        mins = parse_duration_minutes(text) or 25.0
         mode = "stopwatch" if "stopwatch" in lower else "countdown"
         res = tools.execute_tool(
             "control_study_timer",
@@ -310,9 +603,8 @@ def _offline_agent_fallback(
             res.get("navigate_to"),
         )
 
-    if studied_m:
-        val = float(studied_m.group(1))
-        mins = val * 60.0 if studied_m.group(2).startswith("h") else val
+    if studied_m and studied_mins and studied_mins > 0:
+        mins = studied_mins
         res = tools.execute_tool(
             "log_study_session",
             {"subject": "Study", "topic": text[:80], "duration_minutes": mins},
@@ -469,7 +761,7 @@ async def run_agent_turn(
         "pick an appropriate `folder` (`Lectures`, `Projects`, `Study`, `Personal`, `Ideas`), and include relevant `tags`. "
         "When an `[ACTIVE FOCUS SESSION]` is running with a linked task or note, and the user dictates a note, takeaway, reminder, or research question (e.g. 'remember to check backpropagation math', 'note: ...', 'look up X') without asking for a new/separate note, ALWAYS call `append_to_note(task_id=<linked_task_id>, ...)` (or `note_id=<linked_note_id>`), putting follow-ups in `checklist_items` (`- [ ]`). "
         "When the user asks to organize or clean up an existing note, fetch it with `get_note` or `search_notes` and update it via `update_note`.\n"
-        "5. **Focus / Study Timer & Daily Study Counting**: Every focus timer (countdown or stopwatch) counts automatically toward today's studying time (and starting a new timer auto-saves any prior running focus timer). When the user starts a timer or logs study time, look up any matching active task via `list_tasks` and link `task_id` (passing `open_timer_view=true` when starting a live timer; defaulting to 25m countdown / 5m break unless specified). Reaching a daily habit's target minutes marks it Done Today automatically.\n"
+        "5. **Focus / Study Timer & Daily Study Counting**: Every focus timer (countdown or stopwatch) counts automatically toward today's studying time (and starting a new timer auto-saves any prior running focus timer). Always pass the exact requested `duration_minutes` (e.g. `60` for '1 hour'/'one hour'/'60-minute', `90` for '1.5 hours', `30` for 'half an hour'); only default to `25` when no duration was specified. Look up matching active tasks via `list_tasks` and link `task_id` (`open_timer_view=true` when starting a live timer). Reaching a daily habit's target minutes marks it Done Today automatically.\n"
         "6. **Watchlist & Playlists (STRICT OPT-IN)**: **NEVER** call `upsert_watchlist_item` just because the user says they will watch, want to watch, or plan to watch a lecture, video, course, movie, or show. "
         "**ONLY** call `upsert_watchlist_item` when the user **explicitly asks** to add, save, put, or update something in their **Watchlist / Playlists** tab (or pastes a URL to save). "
         "If they mention watching lectures/videos/courses as part of today's plan or a multi-day goal, create a Task (`create_task` / `create_tasks_batch`) instead; if ambiguous, ask briefly before adding to Playlists/Watchlist. "
@@ -481,10 +773,10 @@ async def run_agent_turn(
     )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    for msg in prior_messages[-8:]:
+    for msg in prior_messages[-6:]:
         content = str(msg["content"] or "")
-        if len(content) > 450:
-            content = content[:450] + "…"
+        if len(content) > 320:
+            content = content[:320] + "…"
         if msg["role"] == "assistant" and msg.get("actions") and "(offline mode" not in content:
             act_notes = "; ".join(
                 f"{a.get('domain', '')} #{a.get('item_id')}: {a.get('label', '')}"
@@ -567,6 +859,23 @@ async def run_agent_turn(
                                 },
                             )
                         else:
+                            if (
+                                fn_name == "control_study_timer"
+                                and str(fn_args.get("action") or "").strip().lower() == "start"
+                            ):
+                                explicit_mins = parse_duration_minutes(clean)
+                                if explicit_mins is not None and abs(explicit_mins - 25.0) > 0.01:
+                                    raw_dm = fn_args.get("duration_minutes")
+                                    try:
+                                        dm_val = (
+                                            float(raw_dm)
+                                            if raw_dm is not None and str(raw_dm).lower() != "null"
+                                            else None
+                                        )
+                                    except (TypeError, ValueError):
+                                        dm_val = None
+                                    if dm_val is None or abs(dm_val - 25.0) < 0.01:
+                                        fn_args["duration_minutes"] = explicit_mins
                             out = tools.execute_tool(fn_name, fn_args)
                         if fn_name in ("control_study_timer", "append_to_note", "create_note", "update_task"):
                             active_timer = db.get_timer_state()
@@ -576,11 +885,12 @@ async def run_agent_turn(
                             actions_taken.append(out["action_badge"])
                         if out.get("navigate_to"):
                             navigate_target = out["navigate_to"]
+                        compact_res = _compact_tool_result_for_llm(fn_name, out["result"])
                         messages.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": str(tc.get("id") or fn_name),
-                                "content": json.dumps(out["result"], ensure_ascii=False),
+                                "content": json.dumps(compact_res, ensure_ascii=False),
                             }
                         )
                     continue

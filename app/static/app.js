@@ -630,10 +630,12 @@ function inferTaskTimerMinutes(task) {
   let mins = Number(task.daily_target_minutes || 0);
   if (!mins) {
     const txt = `${task.frequency || ""} ${task.title || ""}`;
-    const mHr = txt.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|h)\b/i);
-    const mMin = txt.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|m)\b/i);
+    const mHr = txt.match(/(\d+(?:\.\d+)?)[\s-]*(?:hours?|hrs?|hr|h)\b/i);
+    const mMin = txt.match(/(\d+(?:\.\d+)?)[\s-]*(?:minutes?|mins?|min|m)\b/i);
     if (mHr) mins = Math.round(Number(mHr[1]) * 60);
     else if (mMin) mins = Math.round(Number(mMin[1]));
+    else if (/\bhalf[\s-]+(?:an[\s-]+)?hour\b/i.test(txt)) mins = 30;
+    else if (/\b(?:one|an?)[\s-]+hour\b/i.test(txt)) mins = 60;
   }
   return mins >= 5 ? mins : null;
 }
@@ -3045,7 +3047,9 @@ async function renderTimer() {
                   ? `
                     <div class="timer-presets">
                       <button type="button" class="mode-pill ${draft.focusMins === 25 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="25" data-preset-break="5">🍅 25 / 5</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 30 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="30" data-preset-break="5">⏰ 30 / 5</button>
                       <button type="button" class="mode-pill ${draft.focusMins === 50 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="50" data-preset-break="10">⚡ 50 / 10</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 60 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="60" data-preset-break="10">🎯 60 / 10</button>
                       <button type="button" class="mode-pill ${draft.focusMins === 90 && draft.breakMins === 15 ? "active" : ""}" data-preset-focus="90" data-preset-break="15">🧠 90 / 15</button>
                     </div>
                     <div class="field-row" style="justify-content:center;">
@@ -3421,6 +3425,14 @@ async function renderTimer() {
 
   // Start / Pause / Resume / Finish & Save / Skip Break / Cancel controls
   el.querySelector("#timer-start-btn")?.addEventListener("click", async () => {
+    const customFocusEl = el.querySelector("#timer-custom-focus");
+    const customBreakEl = el.querySelector("#timer-custom-break");
+    if (customFocusEl) {
+      state.timerDraft.focusMins = Math.max(1, Number(customFocusEl.value) || 25);
+    }
+    if (customBreakEl) {
+      state.timerDraft.breakMins = Math.max(0, Number(customBreakEl.value) || 0);
+    }
     const res = await api("/api/timer/control", {
       method: "POST",
       body: {

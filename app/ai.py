@@ -470,13 +470,37 @@ def _explicit_mode_actions(raw_text: str, mode: str, today: str, unit: str) -> d
     if mode == "game":
         return {"summary": "Saved game", "actions": [{"type": "game", "title": text, "status": "want_to_play"}]}
     if mode == "study":
-        dur_match = re.search(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b", text, flags=re.IGNORECASE)
         mins = 30.0
         topic_text = text
+        dur_match = re.search(
+            r"(\d+(?:\.\d+)?)[\s-]*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\b",
+            text,
+            flags=re.IGNORECASE,
+        )
+        word_match = (
+            None
+            if dur_match
+            else re.search(
+                r"\b(half[\s-]+(?:an[\s-]+)?hour|one[\s-]+hour|an[\s-]+hour|a[\s-]+hour|two[\s-]+hours?|sixty[\s-]+minutes?|forty[\s-]+five[\s-]+minutes?|thirty[\s-]+minutes?)\b",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
         if dur_match:
             val = float(dur_match.group(1))
             mins = val * 60.0 if dur_match.group(2).lower().startswith("h") else val
             topic_text = (text[: dur_match.start()] + text[dur_match.end() :]).strip(" -—:,") or text
+        elif word_match:
+            wm = word_match.group(1).lower()
+            if "half" in wm or "thirty" in wm:
+                mins = 30.0
+            elif "forty" in wm:
+                mins = 45.0
+            elif "two" in wm:
+                mins = 120.0
+            else:
+                mins = 60.0
+            topic_text = (text[: word_match.start()] + text[word_match.end() :]).strip(" -—:,") or text
         return {
             "summary": f"Logged {mins:g}m study session",
             "actions": [

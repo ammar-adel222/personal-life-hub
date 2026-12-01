@@ -15,7 +15,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_today_overview",
-            "description": "Get today's date, gym/art status, open daily tasks, want-to-do items, recent notes, and active games/art.",
+            "description": "Get today's date, gym/art status, open tasks, notes, and active games.",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
@@ -23,20 +23,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_tasks",
-            "description": "List tasks and their nested checklist items. Use list_type='daily' for Active/Scheduled Tasks (today, next N days, meetings, weekly goals) and 'want_to_do' for unscheduled bucket-list ideas.",
+            "description": "List tasks and checklist steps.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "list_type": {
-                        "type": "string",
-                        "enum": ["daily", "want_to_do"],
-                        "description": "'daily' = Active/Scheduled Tasks, 'want_to_do' = Unscheduled Someday list",
-                    },
+                    "list_type": {"type": "string", "enum": ["daily", "want_to_do"]},
                     "status": {
                         "type": "string",
                         "enum": ["not_started", "partially_completed", "completed"],
                     },
-                    "query": {"type": "string", "description": "Optional substring filter on task or checklist text."},
+                    "query": {"type": "string"},
                 },
                 "required": [],
             },
@@ -46,53 +42,26 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "create_task",
-            "description": "Create one Active Task (list_type='daily', default for any task with a timeline/deadline/plan) or Want-to-Do item, with timeline, frequency, due_date, and optional checklist sub-items.",
+            "description": "Create an Active Task (daily) or Someday idea (want_to_do).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string"},
-                    "list_type": {
-                        "type": "string",
-                        "enum": ["daily", "want_to_do"],
-                        "description": "Use 'daily' for Active/Scheduled tasks (including multi-day or 10-day plans). Use 'want_to_do' ONLY for unscheduled someday ideas.",
-                    },
-                    "checklist_items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Optional list of concrete checkable steps inside the task.",
-                    },
+                    "list_type": {"type": "string", "enum": ["daily", "want_to_do"]},
+                    "checklist_items": {"type": "array", "items": {"type": "string"}},
                     "priority": {"type": "string", "enum": ["normal", "high"]},
                     "category": {"type": "string"},
-                    "start_date": {"type": "string", "description": "YYYY-MM-DD or null"},
-                    "due_date": {"type": "string", "description": "YYYY-MM-DD deadline or null"},
-                    "timeline": {
-                        "type": "string",
-                        "description": "Human-readable timeframe e.g. 'Next 10 days' or 'Before Ericsson meeting (10 days)'",
-                    },
-                    "frequency": {
-                        "type": "string",
-                        "description": "Target cadence/volume e.g. '4x / week', '1 hour / day', '3 artworks in 10 days'",
-                    },
-                    "parent_task_id": {
-                        "type": "integer",
-                        "description": "ID of a larger/recurring parent goal if this today task belongs under it. Omit to auto-detect.",
-                    },
-                    "is_recurring": {
-                        "type": "boolean",
-                        "description": "True for daily repeating habits/goals (e.g. LeetCode 1h a day for 10 days).",
-                    },
-                    "target_days": {
-                        "type": "integer",
-                        "description": "Total target days for a multi-day daily goal (e.g. 10 for 'next 10 days').",
-                    },
-                    "daily_target_minutes": {
-                        "type": "integer",
-                        "description": "Daily target minutes if recurring daily (e.g. 60 for '1 hour a day').",
-                    },
+                    "start_date": {"type": "string"},
+                    "due_date": {"type": "string"},
+                    "timeline": {"type": "string"},
+                    "frequency": {"type": "string"},
+                    "parent_task_id": {"type": "integer"},
+                    "is_recurring": {"type": "boolean"},
+                    "target_days": {"type": "integer"},
+                    "daily_target_minutes": {"type": "integer"},
                     "progress_mode": {
                         "type": "string",
                         "enum": ["auto", "percent", "days", "checklist"],
-                        "description": "Use 'days' for daily countable habits, 'percent' for non-countable progress bars, 'checklist' for explicit steps.",
                     },
                     "progress_percent": {"type": "integer"},
                     "auto_link_parent": {"type": "boolean"},
@@ -110,7 +79,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "create_tasks_batch",
-            "description": "Create multiple separate Active Tasks in one call. Preferred whenever the user speaks a multi-item task list or 10-day plan.",
+            "description": "Create multiple separate tasks in one call.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -149,7 +118,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "update_task",
-            "description": "Update task status, progress bar percentage/updates, connected task notes, parent link, or mark a daily recurring goal done today.",
+            "description": "Update task status, progress bar/log, connected task note, parent link (0 to unlink), or mark Done Today.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -159,23 +128,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "enum": ["not_started", "partially_completed", "completed"],
                     },
-                    "mark_done_today": {
-                        "type": "boolean",
-                        "description": "Set true to log today's completion on a daily recurring goal (instead of closing all future days).",
-                    },
+                    "mark_done_today": {"type": "boolean"},
                     "progress_mode": {"type": "string", "enum": ["auto", "percent", "days", "checklist"]},
-                    "progress_percent": {
-                        "type": "integer",
-                        "description": "Overall completion percentage (0..100) for non-countable progress-bar tasks.",
-                    },
-                    "progress_update": {
-                        "type": "string",
-                        "description": "Log an improvement/progress entry on a progress-bar task (persisted to progress history).",
-                    },
-                    "task_note": {
-                        "type": "string",
-                        "description": "Append a note directly into this task's connected Markdown note.",
-                    },
+                    "progress_percent": {"type": "integer"},
+                    "progress_update": {"type": "string"},
+                    "task_note": {"type": "string"},
                     "list_type": {"type": "string", "enum": ["daily", "want_to_do"]},
                     "priority": {"type": "string", "enum": ["normal", "high"]},
                     "category": {"type": "string"},
@@ -183,10 +140,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "due_date": {"type": "string"},
                     "timeline": {"type": "string"},
                     "frequency": {"type": "string"},
-                    "parent_task_id": {
-                        "type": "integer",
-                        "description": "Link this task under a larger parent goal (use 0 to unlink).",
-                    },
+                    "parent_task_id": {"type": "integer"},
                     "is_recurring": {"type": "boolean"},
                     "target_days": {"type": "integer"},
                     "daily_target_minutes": {"type": "integer"},
@@ -200,27 +154,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_task_checklist",
-            "description": "Add, check off, uncheck, or remove sub-items inside a task's checklist. Automatically updates parent task status to partially_completed or completed.",
+            "description": "Add, check, uncheck, or remove sub-items in a task checklist (IDs or text matches).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "integer"},
                     "add_items": {"type": "array", "items": {"type": "string"}},
-                    "check_items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Item IDs or substring matches to mark done.",
-                    },
-                    "uncheck_items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Item IDs or substring matches to mark not done.",
-                    },
-                    "remove_items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Item IDs or substring matches to delete.",
-                    },
+                    "check_items": {"type": "array", "items": {"type": "string"}},
+                    "uncheck_items": {"type": "array", "items": {"type": "string"}},
+                    "remove_items": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["task_id"],
             },
@@ -230,13 +172,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_notes",
-            "description": "Search notes by keyword query, folder/notebook, pinned state, and/or tag. Use before appending to or organizing a note if note_id is not yet known.",
+            "description": "Search notes.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
                     "tag": {"type": "string"},
-                    "folder": {"type": "string", "description": "Optional notebook/folder filter (e.g. Lectures, Projects, Study, Personal, Ideas)."},
+                    "folder": {"type": "string"},
                     "pinned_only": {"type": "boolean"},
                 },
                 "required": [],
@@ -247,7 +189,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_note",
-            "description": "Fetch full note content, folder, summary, tags, and interactive checklist stats by note_id.",
+            "description": "Get note by note_id.",
             "parameters": {
                 "type": "object",
                 "properties": {"note_id": {"type": "integer"}},
@@ -259,20 +201,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "create_note",
-            "description": "Create a well-structured Markdown note (using ## headings, bullets, > [!NOTE] callouts, and - [ ] follow-ups) with folder, 1-2 sentence summary, tags, and optional checklist items.",
+            "description": "Create Markdown note.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string"},
-                    "folder": {"type": "string", "description": "Notebook folder, e.g. 'Lectures', 'Projects', 'Study', 'Personal', 'Ideas', or custom name."},
-                    "summary": {"type": "string", "description": "Concise 1-2 sentence TL;DR summary of the note."},
-                    "content": {"type": "string", "description": "Structured Markdown content with ## headings and bullets."},
+                    "folder": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "content": {"type": "string"},
                     "tags": {"type": "array", "items": {"type": "string"}},
-                    "checklist_items": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Optional action/research checklist lines appended as `- [ ] item`.",
-                    },
+                    "checklist_items": {"type": "array", "items": {"type": "string"}},
                     "pinned": {"type": "boolean"},
                     "save_to_folder": {"type": "boolean"},
                 },
@@ -284,13 +222,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "update_note",
-            "description": "Rewrite or update an existing note's title, structured Markdown content, folder, summary, tags, or pinned status (ideal for organizing raw/messy notes).",
+            "description": "Update existing note.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "note_id": {"type": "integer"},
                     "title": {"type": "string"},
-                    "content": {"type": "string", "description": "Cleaned/organized Markdown content."},
+                    "content": {"type": "string"},
                     "folder": {"type": "string"},
                     "summary": {"type": "string"},
                     "tags": {"type": "array", "items": {"type": "string"}},
@@ -304,13 +242,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "append_to_note",
-            "description": "Append structured text (optionally under a new ## heading), checklist items, folder, or tags to an existing note or a task's connected note (pass note_id or task_id).",
+            "description": "Append to note_id or task_id.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "note_id": {"type": "integer"},
-                    "task_id": {"type": "integer", "description": "Optional task_id to append directly to that task's connected note."},
-                    "heading": {"type": "string", "description": "Optional Markdown section heading above the appended block."},
+                    "task_id": {"type": "integer"},
+                    "heading": {"type": "string"},
                     "text": {"type": "string"},
                     "checklist_items": {"type": "array", "items": {"type": "string"}},
                     "add_tags": {"type": "array", "items": {"type": "string"}},
@@ -324,7 +262,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "update_note_checklist",
-            "description": "Check off or uncheck `- [ ]` checklist lines inside a note by substring match.",
+            "description": "Check/uncheck note lines.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -340,11 +278,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "log_gym_day",
-            "description": "Mark a date (defaults to today) as a day you went to the gym.",
+            "description": "Mark Gym Day.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "date": {"type": "string", "description": "YYYY-MM-DD or null for today"},
+                    "date": {"type": "string"},
                     "note": {"type": "string"},
                 },
                 "required": [],
@@ -355,7 +293,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "log_gym_exercise",
-            "description": "Log a gym exercise (sets, reps, weight). Also marks that date as a Gym Day automatically.",
+            "description": "Log gym set and Gym Day.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -364,7 +302,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "reps": {"type": "integer"},
                     "weight": {"type": "number"},
                     "unit": {"type": "string", "enum": ["kg", "lbs"]},
-                    "date": {"type": "string", "description": "YYYY-MM-DD or null for today"},
+                    "date": {"type": "string"},
                     "notes": {"type": "string"},
                 },
                 "required": ["exercise"],
@@ -375,7 +313,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_gym_stats",
-            "description": "Fetch recent gym logs, monthly gym days count, streak, and Personal Bests per exercise.",
+            "description": "Get gym logs, streak, PBs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -390,7 +328,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "upsert_art",
-            "description": "Mark an Art Day (drew today) and/or create or update an artwork idea, WIP, or finished piece.",
+            "description": "Mark Art Day or upsert art.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -398,7 +336,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "status": {"type": "string", "enum": ["idea", "wip", "finished"]},
                     "notes": {"type": "string"},
                     "mark_art_day": {"type": "boolean"},
-                    "date": {"type": "string", "description": "YYYY-MM-DD or null for today"},
+                    "date": {"type": "string"},
                 },
                 "required": [],
             },
@@ -408,7 +346,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "upsert_game",
-            "description": "Create or update a game in the Gaming tracker (status, platform, rating 1-10, session notes).",
+            "description": "Upsert game.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -429,10 +367,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "control_study_timer",
-            "description": (
-                "Control the live Focus/Study Timer (start countdown/Pomodoro or stopwatch, pause, resume, "
-                "stop & save session, or reset). Can link an Active Task ID or Note ID."
-            ),
+            "description": "Control Focus Timer.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -443,29 +378,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "mode": {
                         "type": "string",
                         "enum": ["countdown", "stopwatch"],
-                        "description": "'countdown' (Pomodoro/timed block) or 'stopwatch' (count up).",
                     },
                     "duration_minutes": {
                         "type": "number",
-                        "description": "Focus duration in minutes for countdown mode (default 25).",
+                        "description": "Focus minutes (60 for 1h; default 25 if omitted).",
                     },
-                    "break_minutes": {
-                        "type": "number",
-                        "description": "Break duration in minutes after countdown completes (default 5).",
-                    },
-                    "subject": {"type": "string", "description": "Subject tag e.g. Study, Lectures, Coding, Art."},
-                    "topic": {"type": "string", "description": "Optional specific topic being studied."},
-                    "task_id": {"type": "integer", "description": "Optional Active Task ID to link."},
-                    "note_id": {"type": "integer", "description": "Optional Note ID to link."},
-                    "notes": {"type": "string", "description": "Optional session reflection/notes when starting or stopping."},
-                    "save_session": {
-                        "type": "boolean",
-                        "description": "For action='stop': whether to save elapsed time as a logged study session (default true).",
-                    },
-                    "open_timer_view": {
-                        "type": "boolean",
-                        "description": "Set true to also switch the UI to the Focus Timer screen.",
-                    },
+                    "break_minutes": {"type": "number"},
+                    "subject": {"type": "string"},
+                    "topic": {"type": "string"},
+                    "task_id": {"type": "integer"},
+                    "note_id": {"type": "integer"},
+                    "notes": {"type": "string"},
+                    "save_session": {"type": "boolean"},
+                    "open_timer_view": {"type": "boolean"},
                 },
                 "required": ["action"],
             },
@@ -475,14 +400,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "log_study_session",
-            "description": "Log a completed past study/focus session (e.g. 'studied ML for 90 minutes'), optionally linked to a task or note.",
+            "description": "Log study session.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "subject": {"type": "string", "description": "e.g. Study, Lectures, Coding, Reading, Research, Art."},
+                    "subject": {"type": "string"},
                     "topic": {"type": "string"},
-                    "duration_minutes": {"type": "number", "description": "Session length in minutes (> 0)."},
-                    "date": {"type": "string", "description": "YYYY-MM-DD or null for today."},
+                    "duration_minutes": {"type": "number"},
+                    "date": {"type": "string"},
                     "task_id": {"type": "integer"},
                     "note_id": {"type": "integer"},
                     "notes": {"type": "string"},
@@ -495,7 +420,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_study_stats",
-            "description": "Fetch live timer status, today/week/total focus hours, study streak, breakdown by subject, and recent sessions.",
+            "description": "Get timer state & study stats.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -511,20 +436,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "upsert_watchlist_item",
             "description": (
-                "Save or update a playlist, video, course, podcast, or article URL/title in the Watchlist tab. "
-                "ONLY call when the user explicitly asks to add, save, or update an item in their Watchlist / Playlists tab "
-                "(or provides a link to save). NEVER call merely because the user says they will watch or want to watch a lecture, video, course, or show — create a task instead."
+                "ONLY if user explicitly asks for Watchlist/Playlists (or URL); "
+                "never on 'will watch' (use create_task)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string"},
-                    "url": {"type": "string", "description": "Optional http(s) link to the playlist/video/course."},
+                    "url": {"type": "string"},
                     "content_type": {
                         "type": "string",
                         "enum": ["playlist", "video", "course", "podcast", "article"],
                     },
-                    "category": {"type": "string", "description": "e.g. AI, Coding, Art, Gaming, Lecture."},
+                    "category": {"type": "string"},
                     "status": {
                         "type": "string",
                         "enum": ["to_watch", "watching", "watched"],
@@ -542,7 +466,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_watchlist",
-            "description": "List saved playlists, videos, courses, podcasts, or articles in the Watchlist.",
+            "description": "List Watchlist.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -559,7 +483,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "navigate_ui",
-            "description": "Switch the desktop app screen to a specific view when the user asks to open or show a section.",
+            "description": "Switch the app view.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -576,7 +500,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "delete_item",
-            "description": "Delete a task, note, gym log, art item, game, study_session, or watchlist item. Only set confirmed=true after explicit confirmation.",
+            "description": "Delete an item (requires confirmed=true).",
             "parameters": {
                 "type": "object",
                 "properties": {
