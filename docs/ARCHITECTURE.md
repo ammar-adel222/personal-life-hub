@@ -44,14 +44,14 @@ Instead of pulling in LangChain/LangGraph abstractions, `app/agent.py` + `app/to
 | `get_study_stats` | Retrieve live timer state, today/7d/all-time focus hours, streak, subject breakdown, and sessions |
 | `upsert_watchlist_item` | Strictly opt-in save/update of a playlist, video, course, podcast, or article in Watchlist (enforced by `has_explicit_watchlist_intent`) |
 | `list_watchlist` | List or search saved watchlist items filtered by status, type, category, or query |
-| `navigate_ui` | Switch the WebView2 desktop view (`hub`, `tasks`, `notes`, `timer`, `watchlist`, `gym`, `art`, `gaming`, `ask`, `settings`) |
+| `navigate_ui` | Switch the WebView2 desktop view (`hub`, `tasks`, `notes`, `timer`, `watchlist`, `gym`, `hobbies`, `art`, `gaming`, `agent`, `settings`) |
 | `delete_item` | Safely delete a task, note, gym log, art item, game, study session, or watchlist item — requires `confirmed=true` |
 
 ---
 
 ## 3. SQLite Schema & Legacy Migration (`app/db.py`)
 
-Databases use `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON`. `_migrate_db()` inspects existing tables on startup so older databases automatically receive new columns (`status`, `progress_note`, `start_date`, `timeline`, `frequency`, `parent_task_id`, `parent_item_id`, `is_recurring`, `target_days`, `daily_target_minutes`, `progress_mode`, `progress_percent`, `note_id`, `folder`, `summary`) and new tables (`task_daily_logs`, `task_progress_logs`, `study_sessions`, `active_timer`, `watchlist_items`) without data loss.
+Databases use `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON`. `_migrate_db()` inspects existing tables on startup so older databases automatically receive new columns (`status`, `progress_note`, `start_date`, `timeline`, `frequency`, `parent_task_id`, `parent_item_id`, `is_recurring`, `target_days`, `daily_target_minutes`, `progress_mode`, `progress_percent`, `note_id`, `folder`, `summary`) and new tables (`task_daily_logs`, `task_progress_logs`, `study_sessions`, `active_timer`, `watchlist_items`, `hobby_items`) without data loss.
 
 ```mermaid
 erDiagram
@@ -171,6 +171,7 @@ erDiagram
 - **Timer ↔ Task ↔ Note Sync & Active-Session Voice Routing**: `start_timer_and_autosave`, `update_active_timer_meta`, `ensure_task_note`, and `append_task_note` bidirectionally keep `active_timer.task_id` and `active_timer.note_id` synchronized (including `POST /api/timer/quick-note`). While an active focus session is linked to a task/note, `run_agent_turn` injects `[ACTIVE FOCUS SESSION]` into the system prompt and bridges note/research capture across online tool loops, `_offline_agent_fallback`, and `ai.smart_capture` straight into that task's connected note.
 - **Bidirectional Connected Task Notes & 1-Click Undo**: `tasks.note_id` links each task to a structured Markdown note (`POST /api/tasks/{id}/open-note`, `POST /api/tasks/{id}/notes`), while `notes` surfaces `linked_tasks` chips back to the originating tasks; `delete_note()` explicitly clears `tasks.note_id = NULL` on legacy migrated schemas too. Reversible agent tool actions attach `undo` snapshots executed by `undo_agent_message()` (`POST /api/agent/messages/{id}/undo`).
 - **3-Tier Parent Detection (`_analyze_parent_candidates_conn`)**: High-confidence matches auto-link Today's child task to its larger/recurring goal (and completing the child propagates to the parent); medium/tied matches populate `possible_parents` so the Voice Agent can ask the user to confirm; live focus timers count immediately in `get_study_stats()` and roll study seconds up into linked goals.
+- **Unified Hobbies, Document-First Notes & Adaptive Theme (`app/db.py`, `app/server.py`, `app/static/`)**: `hobby_items` stores general/custom hobby entries alongside legacy `art_items` and `games`, unified under `GET/POST/PATCH/DELETE /api/hobbies` and the **Hobbies** view (`view-hobbies`) with dynamic category/status filtering. **Notes** uses a distraction-free, document-first canvas with debounced auto-save (`scheduleNoteAutoSave` / `flushNoteAutoSave`) and collapsible Format/Details/Organize controls, styled with warm Dark (default) and Paper Light (`localStorage` `"lifehub_theme"`) CSS tokens and inline SVG iconography.
 
 ---
 

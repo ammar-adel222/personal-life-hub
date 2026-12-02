@@ -8,7 +8,7 @@ from typing import Any
 from app import cloud_sync, db, notes_sync, watchlist
 from app.config import load_settings
 
-ALLOWED_VIEWS = ("hub", "tasks", "notes", "timer", "watchlist", "gym", "art", "gaming", "ask", "agent", "settings")
+ALLOWED_VIEWS = ("hub", "tasks", "notes", "timer", "watchlist", "gym", "hobbies", "art", "gaming", "ask", "agent", "settings")
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -489,7 +489,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "view": {
                         "type": "string",
-                        "enum": ["hub", "tasks", "notes", "timer", "watchlist", "gym", "art", "gaming", "agent", "settings"],
+                        "enum": ["hub", "tasks", "notes", "timer", "watchlist", "gym", "hobbies", "art", "gaming", "agent", "settings"],
                     }
                 },
                 "required": ["view"],

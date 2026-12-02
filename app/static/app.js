@@ -15,6 +15,7 @@ function shiftMonth(monthStr, delta) {
 }
 
 const state = {
+  theme: document.documentElement.dataset.theme || "dark",
   view: "hub",
   captureMode: "auto",
   settings: null,
@@ -37,15 +38,26 @@ const state = {
   notesFolder: "all",
   notesTag: "",
   notesSort: "updated",
-  noteEditorMode: "read",
+  noteEditorMode: "write",
   noteOrganizeStyle: "structured",
+  notePanelDetails: false,
+  notePanelFormat: false,
+  notePanelAi: false,
+  notePanelFilters: false,
   noteDraft: null,
+  noteSaveTimer: null,
+  noteSaveInFlight: null,
+  noteSavePending: false,
+  noteSaveStatus: "",
   activeNoteId: null,
   notesQuery: "",
   gymMonth: localTodayStr().slice(0, 7),
   artMonth: localTodayStr().slice(0, 7),
   gymFilterExercise: "",
-  gameFilter: "all",
+  hobbyCategory: "all",
+  hobbyStatus: "all",
+  hobbyShowCalendar: false,
+  hobbiesData: null,
   activeSessionId: null,
   agentSessions: [],
   agentMessages: [],
@@ -75,6 +87,28 @@ const state = {
   lastGlobalVoiceSeq: 0,
   globalVoicePollId: null,
 };
+
+function applyTheme(theme) {
+  const next = theme === "light" ? "light" : "dark";
+  state.theme = next;
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem("lifehub_theme", next);
+  } catch {
+    // ignore storage restriction
+  }
+  const btn = document.getElementById("theme-toggle-btn");
+  const iconEl = document.getElementById("theme-toggle-icon");
+  const lblEl = document.getElementById("theme-toggle-label");
+  if (lblEl) lblEl.textContent = next === "dark" ? "Light" : "Dark";
+  if (btn) btn.title = next === "dark" ? "Switch to Light theme" : "Switch to Dark theme";
+  if (iconEl) {
+    iconEl.innerHTML =
+      next === "dark"
+        ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`
+        : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>`;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Helpers & API
@@ -152,7 +186,17 @@ function formatTodayLabel(isoDate) {
 // ---------------------------------------------------------------------------
 
 async function switchView(viewName) {
-  const target = viewName === "agent" ? "ask" : viewName;
+  if (state.view === "notes" && typeof flushNoteAutoSave === "function") {
+    await flushNoteAutoSave();
+  }
+  let target = viewName === "agent" ? "ask" : viewName;
+  if (target === "art") {
+    state.hobbyCategory = "Art";
+    target = "hobbies";
+  } else if (target === "gaming") {
+    state.hobbyCategory = "Gaming";
+    target = "hobbies";
+  }
   state.view = target;
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === target);
@@ -160,6 +204,7 @@ async function switchView(viewName) {
   document.querySelectorAll(".view").forEach((sec) => {
     sec.classList.toggle("active", sec.id === `view-${target}`);
   });
+  document.querySelector(".view-container")?.classList.toggle("notes-mode", target === "notes");
   await renderCurrentView();
 }
 
@@ -171,8 +216,7 @@ async function renderCurrentView() {
     else if (state.view === "timer") await renderTimer();
     else if (state.view === "watchlist") await renderWatchlist();
     else if (state.view === "gym") await renderGym();
-    else if (state.view === "art") await renderArt();
-    else if (state.view === "gaming") await renderGaming();
+    else if (state.view === "hobbies") await renderHobbies();
     else if (state.view === "ask") await renderAsk();
     else if (state.view === "settings") await renderSettings();
   } catch (err) {
@@ -189,10 +233,12 @@ async function refreshSettingsBadge() {
     updateVoiceModeLabel();
     const pill = document.getElementById("sidebar-ai-status");
     if (s.has_api_key) {
-      pill.textContent = "Groq AI: Connected";
+      pill.textContent = "AI Ready";
+      pill.title = "Groq AI connected";
       pill.classList.add("ok");
     } else {
-      pill.textContent = "Groq AI: Offline mode";
+      pill.textContent = "Offline";
+      pill.title = "Groq API key not set (offline mode)";
       pill.classList.remove("ok");
     }
   } catch {
@@ -326,7 +372,7 @@ function syncVoiceBtnWithGlobalState(gv) {
     timer.textContent = `${Number(gv.elapsed_seconds || 0).toFixed(1)}s`;
   } else {
     btn.classList.remove("recording");
-    label.textContent = gv.phase === "processing" ? "Transcribing…" : "🎙️ Speak";
+    label.textContent = gv.phase === "processing" ? "Transcribing…" : "Speak";
     timer.classList.add("hidden");
   }
 }
@@ -341,7 +387,7 @@ function setRecordingUI(active, elapsed = 0, speechDetected = false) {
   btn.classList.toggle("recording", active);
   cancelBtn.classList.toggle("hidden", !active);
   timer.classList.toggle("hidden", !active);
-  label.textContent = active ? (speechDetected ? "Listening…" : "Stop & Send") : "🎙️ Speak";
+  label.textContent = active ? (speechDetected ? "Listening…" : "Stop & Send") : "Speak";
   timer.textContent = `${elapsed.toFixed(1)}s`;
 
   const agentBtn = document.getElementById("agent-voice-btn");
@@ -351,7 +397,7 @@ function setRecordingUI(active, elapsed = 0, speechDetected = false) {
     if (agentLbl) {
       agentLbl.textContent = active
         ? (speechDetected ? `Hearing speech… (${elapsed.toFixed(1)}s)` : `Listening… (${elapsed.toFixed(1)}s)`)
-        : "🎙️ Tap to Speak";
+        : "Tap to Speak";
     }
   }
 
@@ -386,7 +432,7 @@ function clearVoiceTimers() {
 async function undoAgentMessageById(messageId) {
   const res = await api(`/api/agent/messages/${messageId}/undo`, { method: "POST" });
   if (res.reverted_count > 0) {
-    toast(`↩ Undid ${res.reverted_count} action${res.reverted_count === 1 ? "" : "s"}`, "info");
+    toast(`Undid ${res.reverted_count} action${res.reverted_count === 1 ? "" : "s"}`, "info");
   } else {
     toast("Nothing left to undo", "info");
   }
@@ -399,9 +445,9 @@ async function handleAgentResponse(res, transcriptPrefix = "") {
     state.activeSessionId = res.session_id;
   }
   const msg = res.warning ? `${res.reply} (${res.warning})` : res.reply;
-  const fullToast = transcriptPrefix ? `🎙️ "${transcriptPrefix}" → ${msg}` : msg;
+  const fullToast = transcriptPrefix ? `"${transcriptPrefix}" → ${msg}` : msg;
   const toastOpts = res.can_undo && res.message_id
-    ? { actionLabel: "↩ Undo", onAction: () => undoAgentMessageById(res.message_id) }
+    ? { actionLabel: "Undo", onAction: () => undoAgentMessageById(res.message_id) }
     : {};
   toast(fullToast || "Done!", res.warning ? "error" : "success", toastOpts);
 
@@ -420,7 +466,7 @@ async function submitCapture() {
   const text = input.value.trim();
   if (!text) return;
   btn.disabled = true;
-  btn.textContent = state.captureMode === "auto" ? "Thinking…" : "Filing…";
+  btn.textContent = state.captureMode === "auto" ? "Thinking…" : "Saving…";
   try {
     if (state.captureMode === "auto") {
       const res = await api("/api/agent/chat", {
@@ -436,7 +482,7 @@ async function submitCapture() {
       });
       input.value = "";
       const msg = res.warning ? `${res.summary} (${res.warning})` : res.summary;
-      toast(msg || "Captured!", res.warning ? "info" : "success");
+      toast(msg || "Saved", res.warning ? "info" : "success");
       await syncTimerState();
       await renderCurrentView();
     }
@@ -444,7 +490,7 @@ async function submitCapture() {
     toast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "Capture";
+    btn.textContent = "Send";
   }
 }
 
@@ -510,13 +556,13 @@ async function stopAndProcessVoice() {
         return;
       }
     } else if (res.voice_mode === "auto_ai" && res.capture) {
-      toast(`🎙️ "${res.transcript}" → ${res.capture.summary}`, "success");
+      toast(`"${res.transcript}" → ${res.capture.summary}`, "success");
       await renderCurrentView();
     } else {
       const input = document.getElementById("capture-input");
       input.value = res.transcript || "";
       input.focus();
-      toast("🎙️ Transcribed to capture box", "info");
+      toast("Transcribed to input box", "info");
     }
   } catch (err) {
     setRecordingUI(false, 0, false);
@@ -568,10 +614,10 @@ function taskStatusIcon(status) {
 
 function taskStatusBadge(t) {
   if (t.status === "partially_completed") {
-    return '<span class="badge badge-art">◐ Partial</span>';
+    return '<span class="badge badge-art">In progress</span>';
   }
   if (t.status === "completed") {
-    return '<span class="badge badge-gym">✓ Completed</span>';
+    return '<span class="badge badge-gym">Completed</span>';
   }
   return "";
 }
@@ -587,26 +633,26 @@ function formatDueBadge(dueDate, done) {
     return `<span class="badge badge-high">Due ${esc(dueDate)} (${Math.abs(diffDays)}d overdue)</span>`;
   }
   if (diffDays === 0) {
-    return `<span class="badge badge-art">Due Today</span>`;
+    return `<span class="badge badge-art">Due today</span>`;
   }
   return `<span class="badge">Due ${esc(dueDate)} · ${diffDays}d left</span>`;
 }
 
 function taskMetaBadges(t) {
   const studyTxt = t.study_seconds_today > 0
-    ? `<span class="badge badge-accent">⏱️ ${esc(formatDurationHuman(t.study_seconds_today))} today</span>`
-    : (t.study_seconds_total > 0 ? `<span class="badge">⏱️ ${esc(formatDurationHuman(t.study_seconds_total))} total</span>` : "");
+    ? `<span class="badge badge-accent">${esc(formatDurationHuman(t.study_seconds_today))} today</span>`
+    : (t.study_seconds_total > 0 ? `<span class="badge">${esc(formatDurationHuman(t.study_seconds_total))} total</span>` : "");
   const dailyBadge = t.is_recurring
-    ? `<span class="badge ${t.done_today ? "badge-done-today" : "badge-gym"}">${t.done_today ? "✓ Done Today · " : "🔁 "}${t.target_days ? `${t.days_completed}/${t.target_days} days` : `${t.days_completed}d done`}${t.daily_streak > 1 ? ` · ${t.daily_streak}d streak` : ""}</span>`
+    ? `<span class="badge ${t.done_today ? "badge-done-today" : "badge-gym"}">${t.done_today ? "Done today · " : ""}${t.target_days ? `${t.days_completed}/${t.target_days} days` : `${t.days_completed}d done`}${t.daily_streak > 1 ? ` · ${t.daily_streak}d streak` : ""}</span>`
     : "";
   const parentBadge = t.parent_task_title
-    ? `<span class="badge badge-parent">🔗 Part of: ${esc(t.parent_task_title)}${t.parent_item_text ? ` ↳ ${esc(t.parent_item_text)}` : ""}</span>`
+    ? `<span class="badge badge-parent">${esc(t.parent_task_title)}${t.parent_item_text ? ` · ${esc(t.parent_item_text)}` : ""}</span>`
     : "";
   const pctBadge = t.effective_progress_mode === "percent" && !t.is_today_task
-    ? `<span class="badge badge-accent">📊 ${Number(t.progress_percent || 0)}%</span>`
+    ? `<span class="badge badge-accent">${Number(t.progress_percent || 0)}%</span>`
     : "";
   const noteBadge = t.note_title
-    ? `<span class="badge">📝 ${esc(t.note_title.slice(0, 26))}</span>`
+    ? `<span class="badge">Note: ${esc(t.note_title.slice(0, 26))}</span>`
     : "";
   return `
     ${taskStatusBadge(t)}
@@ -615,13 +661,13 @@ function taskMetaBadges(t) {
     ${pctBadge}
     ${noteBadge}
     ${t.checklist_total ? `<span class="badge">${t.checklist_done}/${t.checklist_total} steps</span>` : ""}
-    ${t.timeline ? `<span class="badge badge-accent">🗓️ ${esc(t.timeline)}</span>` : ""}
-    ${t.frequency ? `<span class="badge badge-gym">🔁 ${esc(t.frequency)}</span>` : ""}
+    ${t.timeline ? `<span class="badge badge-accent">${esc(t.timeline)}</span>` : ""}
+    ${t.frequency ? `<span class="badge badge-gym">${esc(t.frequency)}</span>` : ""}
     ${studyTxt}
     ${t.priority === "high" ? '<span class="badge badge-high">High</span>' : ""}
     ${t.category ? `<span class="badge">${esc(t.category)}</span>` : ""}
     ${formatDueBadge(t.due_date, t.done)}
-    ${t.progress_note ? `<span style="color:var(--art)">Note: ${esc(t.progress_note)}</span>` : ""}
+    ${t.progress_note ? `<span class="text-art">Note: ${esc(t.progress_note)}</span>` : ""}
   `;
 }
 
@@ -647,16 +693,16 @@ function buildDailyRolloverHtml(plan, { compact = false } = {}) {
   return `
     <div class="card daily-rollover-banner">
       <div class="card-header" style="margin-bottom:8px;">
-        <h2 class="card-title">☀️ Start My Day</h2>
+        <h2 class="card-title">Start Your Day</h2>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${stale.length ? `<button type="button" class="btn btn-xs btn-primary" data-rollover-move-all="1">→ Move All to Today (${stale.length})</button>` : ""}
-          ${habits.length ? `<button type="button" class="btn btn-xs btn-gym" data-rollover-pull-all="1">⚡ Pull All Into Today (${habits.length})</button>` : ""}
+          ${stale.length ? `<button type="button" class="btn btn-xs btn-primary" data-rollover-move-all="1">Move all to today (${stale.length})</button>` : ""}
+          ${habits.length ? `<button type="button" class="btn btn-xs btn-gym" data-rollover-pull-all="1">Pull habits (${habits.length})</button>` : ""}
         </div>
       </div>
       ${
         stale.length
           ? `<div style="margin-bottom:${habits.length ? "10px" : "0"};">
-              <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">Unfinished from earlier days:</div>
+              <div style="font-size:12px;color:var(--muted);margin-bottom:5px;">Carried over from earlier days</div>
               <div class="item-list" style="gap:6px;">
                 ${(compact ? stale.slice(0, 4) : stale)
                   .map(
@@ -667,8 +713,8 @@ function buildDailyRolloverHtml(plan, { compact = false } = {}) {
                       <span class="badge" style="margin-left:6px;">Due ${esc(st.due_date)}</span>
                     </div>
                     <div class="row-actions">
-                      <button type="button" class="btn btn-xs btn-ghost" data-rollover-move="${st.id}">→ Today</button>
-                      <button type="button" class="btn btn-xs btn-gym" data-rollover-done="${st.id}" title="Mark completed">✓ Done</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-rollover-move="${st.id}">To today</button>
+                      <button type="button" class="btn btn-xs btn-gym" data-rollover-done="${st.id}" title="Mark completed">Done</button>
                     </div>
                   </div>`
                   )
@@ -680,7 +726,7 @@ function buildDailyRolloverHtml(plan, { compact = false } = {}) {
       ${
         habits.length
           ? `<div>
-              <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Pull everyday General goals into Today:</div>
+              <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Add recurring goals to today</div>
               <div class="habit-pull-pills">
                 ${(compact ? habits.slice(0, 6) : habits)
                   .map((hb) => {
@@ -701,34 +747,34 @@ function bindDailyRolloverHandlers(containerEl, plan, onUpdated) {
     const ids = (plan?.stale_tasks || []).map((t) => t.id);
     if (!ids.length) return;
     await api("/api/tasks/rollover", { method: "POST", body: { move_to_today_ids: ids } });
-    toast(`Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to Today`, "success");
+    toast(`Moved ${ids.length} task${ids.length === 1 ? "" : "s"} to today`, "success");
     await onUpdated();
   });
   containerEl.querySelector("[data-rollover-pull-all]")?.addEventListener("click", async () => {
     const ids = (plan?.available_habits || []).map((t) => t.id);
     if (!ids.length) return;
     await api("/api/tasks/rollover", { method: "POST", body: { pull_habit_ids: ids } });
-    toast(`Pulled ${ids.length} everyday goal${ids.length === 1 ? "" : "s"} into Today`, "success");
+    toast(`Added ${ids.length} habit${ids.length === 1 ? "" : "s"} to today`, "success");
     await onUpdated();
   });
   containerEl.querySelectorAll("[data-rollover-move]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api("/api/tasks/rollover", { method: "POST", body: { move_to_today_ids: [Number(btn.dataset.rolloverMove)] } });
-      toast("Moved to Tasks for Today", "success");
+      toast("Moved to Today", "success");
       await onUpdated();
     });
   });
   containerEl.querySelectorAll("[data-rollover-done]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api("/api/tasks/rollover", { method: "POST", body: { complete_ids: [Number(btn.dataset.rolloverDone)] } });
-      toast("Marked completed!", "success");
+      toast("Marked completed", "success");
       await onUpdated();
     });
   });
   containerEl.querySelectorAll("[data-rollover-pull]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api("/api/tasks/rollover", { method: "POST", body: { pull_habit_ids: [Number(btn.dataset.rolloverPull)] } });
-      toast("Added to Tasks for Today", "success");
+      toast("Added to Today", "success");
       await onUpdated();
     });
   });
@@ -758,10 +804,17 @@ async function startTimerForTask(task) {
     state.studyTodaySessionsCount = Number(res.stats.today_sessions_count || 0);
   }
   const extra = res.logged_session
-    ? ` (auto-saved prior ${res.logged_session.duration_minutes}m session)`
+    ? ` (saved prior ${res.logged_session.duration_minutes}m session)`
     : "";
-  toast(`⏱️ Started ${mins}m timer for "${task.title}"${extra}`, "success");
+  toast(`Started ${mins}m focus timer for "${task.title}"${extra}`, "success");
   await switchView("timer");
+}
+
+function hobbyCategoryBadgeClass(cat) {
+  const key = String(cat || "").trim().toLowerCase();
+  if (key === "art") return "badge-art";
+  if (key === "gaming") return "badge-game";
+  return "badge-accent";
 }
 
 async function renderHub() {
@@ -789,11 +842,11 @@ async function renderHub() {
           );
           const mins = inferTaskTimerMinutes(t);
           const timerBtn = isFocusing
-            ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Currently timed — open Focus Timer">⏱️ Focusing</button>`
-            : `<button type="button" class="btn btn-xs btn-ghost" data-hub-study="${t.id}" title="Start Focus Timer linked to this task &amp; its note">▶ ${mins ? `${mins}m` : "Focus"}</button>`;
+            ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Open Focus Timer">Focusing</button>`
+            : `<button type="button" class="btn btn-xs btn-ghost" data-hub-study="${t.id}" title="Start Focus Timer">${mins ? `${mins}m` : "Focus"}</button>`;
           return `
       <div class="list-row">
-        <button type="button" class="status-btn ${esc(t.status)}" data-hub-cycle="${t.id}" data-cur="${esc(t.status)}" title="Cycle: Not Started → Partial → Completed">${taskStatusIcon(t.status)}</button>
+        <button type="button" class="status-btn ${esc(t.status)}" data-hub-cycle="${t.id}" data-cur="${esc(t.status)}" title="Cycle status">${taskStatusIcon(t.status)}</button>
         <div class="row-main">
           <div class="row-title">${esc(t.title)}</div>
           <div class="row-meta">${taskMetaBadges(t)}</div>
@@ -802,7 +855,7 @@ async function renderHub() {
       </div>`;
         })
         .join("")
-    : `<div class="empty-state">All caught up on active tasks!</div>`;
+    : `<div class="empty-state">All caught up on today's tasks.</div>`;
 
   const wantHtml = data.want_to_do.length
     ? data.want_to_do
@@ -813,7 +866,7 @@ async function renderHub() {
           <div class="row-title">${esc(w.title)}</div>
           ${w.category ? `<div class="row-meta"><span>${esc(w.category)}</span></div>` : ""}
         </div>
-        <button class="btn btn-xs btn-ghost" data-hub-promote="${w.id}" title="Move to Daily Tasks">→ Today</button>
+        <button class="btn btn-xs btn-ghost" data-hub-promote="${w.id}" title="Move to Active Tasks">To tasks</button>
       </div>`
         )
         .join("")
@@ -824,81 +877,69 @@ async function renderHub() {
         .map(
           (n) => `
       <div class="note-list-item" data-jump-note="${n.id}">
-        <div class="row-title">${n.pinned ? "📌 " : ""}${esc(n.title)}</div>
-        <div class="row-meta">
-          ${n.folder ? `<span class="badge badge-accent">📁 ${esc(n.folder)}</span>` : ""}
-          <span>${esc(n.summary || stripMarkdownPreview(n.content, 90))}</span>
+        <div class="note-item-title-row">
+          <span class="note-item-title-text">${esc(n.title)}</span>
+          ${n.pinned ? `<span class="badge">Pinned</span>` : ""}
+        </div>
+        <div class="note-item-meta">
+          ${n.folder ? `<span>${esc(n.folder)}</span>` : ""}
+          <span>${esc(n.summary || stripMarkdownPreview(n.content, 80))}</span>
         </div>
       </div>`
         )
         .join("")
     : `<div class="empty-state">No notes saved yet.</div>`;
 
+  const activeHobbies = data.active_hobbies || [];
   const hobbyHtml = `
     <div class="item-list">
-      ${data.playing_games
+      ${activeHobbies
         .map(
-          (g) => `
-        <div class="list-row" data-jump-view="gaming" style="cursor:pointer">
-          <span class="badge badge-game">🎮 Playing</span>
+          (h) => `
+        <div class="list-row" data-jump-hobby-cat="${esc(h.category)}" style="cursor:pointer">
+          <span class="badge ${hobbyCategoryBadgeClass(h.category)}">${esc(h.category)}</span>
           <div class="row-main">
-            <div class="row-title">${esc(g.title)}</div>
-            ${g.notes ? `<div class="row-meta">${esc(g.notes.slice(0, 80))}</div>` : ""}
+            <div class="row-title">${esc(h.title)}${h.meta ? ` <span class="badge">${esc(h.meta)}</span>` : ""}</div>
+            ${h.notes ? `<div class="row-meta">${esc(h.notes.slice(0, 80))}</div>` : ""}
           </div>
         </div>`
         )
         .join("")}
-      ${data.art_wips
-        .map(
-          (a) => `
-        <div class="list-row" data-jump-view="art" style="cursor:pointer">
-          <span class="badge badge-art">🎨 WIP</span>
-          <div class="row-main">
-            <div class="row-title">${esc(a.title)}</div>
-            ${a.notes ? `<div class="row-meta">${esc(a.notes.slice(0, 80))}</div>` : ""}
-          </div>
-        </div>`
-        )
-        .join("")}
-      ${!data.playing_games.length && !data.art_wips.length ? '<div class="empty-state">No active art WIPs or games right now.</div>' : ""}
+      ${!activeHobbies.length ? '<div class="empty-state">No active hobbies right now.</div>' : ""}
     </div>`;
 
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">⚡ Today's Hub</h1>
-        <p class="view-sub">${esc(formatTodayLabel(data.today))} · Quick check-ins and active focus</p>
+        <h1 class="view-title">Today</h1>
+        <p class="view-sub">${esc(formatTodayLabel(data.today))} · Daily overview and active focus</p>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button id="hub-gym-toggle" class="btn btn-gym ${data.gym.today_active ? "active" : ""}">
-          ${data.gym.today_active ? "✓ Went to Gym Today" : "🏋️ Mark Gym Today"}
+          ${data.gym.today_active ? "✓ Gym logged" : "Mark Gym today"}
         </button>
         <button id="hub-art-toggle" class="btn btn-art ${data.art.today_active ? "active" : ""}">
-          ${data.art.today_active ? "✓ Drew Today" : "🎨 Mark Art Today"}
+          ${data.art.today_active ? "✓ Art logged" : "Mark Art today"}
         </button>
       </div>
     </div>
 
     <div class="stat-strip">
-      <div class="stat-card">
+      <div class="stat-card" data-jump-view="tasks" style="cursor:pointer">
         <span class="stat-label">Active Tasks</span>
-        <span class="stat-value">${data.daily_open_count} open <span style="font-size:13px;color:var(--muted)">(${data.daily_done_today_count} done)</span></span>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Gym This Month</span>
-        <span class="stat-value" style="color:var(--gym)">${data.gym.month_count} days <span style="font-size:13px;color:var(--muted)">(${data.gym.streak}d streak)</span></span>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Art This Month</span>
-        <span class="stat-value" style="color:var(--art)">${data.art.month_count} days <span style="font-size:13px;color:var(--muted)">(${data.art.streak}d streak)</span></span>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Playing &amp; Art WIPs</span>
-        <span class="stat-value">${data.playing_games.length + data.art_wips.length} active</span>
+        <span class="stat-value">${data.daily_open_count} open <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${data.daily_done_today_count} done)</span></span>
       </div>
       <div class="stat-card" data-jump-view="timer" style="cursor:pointer" title="Open Focus Timer (Alt+4)">
-        <span class="stat-label">⏱️ Study Today</span>
-        <span id="hub-study-today-val" class="stat-value" style="color:var(--accent-hover)">${esc(formatDurationHuman(data.study?.today_seconds || 0))} <span style="font-size:13px;color:var(--muted)">(${data.study?.week_hours || 0}h / 7d)</span></span>
+        <span class="stat-label">Study Today</span>
+        <span id="hub-study-today-val" class="stat-value text-accent">${esc(formatDurationHuman(data.study?.today_seconds || 0))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${data.study?.week_hours || 0}h / 7d)</span></span>
+      </div>
+      <div class="stat-card" data-jump-view="gym" style="cursor:pointer">
+        <span class="stat-label">Gym This Month</span>
+        <span class="stat-value text-gym">${data.gym.month_count} days <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${data.gym.streak}d streak)</span></span>
+      </div>
+      <div class="stat-card" data-jump-view="hobbies" style="cursor:pointer">
+        <span class="stat-label">Active Hobbies</span>
+        <span class="stat-value text-art">${activeHobbies.length} active <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${data.art.month_count}d art)</span></span>
       </div>
     </div>
 
@@ -907,31 +948,32 @@ async function renderHub() {
     <div class="grid-2">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">✅ Active Tasks</h2>
-          <button class="btn btn-xs btn-ghost" data-jump-view="tasks">Open All</button>
+          <h2 class="card-title">Active Tasks</h2>
+          <button class="btn btn-xs btn-ghost" data-jump-view="tasks">Open all</button>
         </div>
         <div class="item-list">${taskHtml}</div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">🌟 Want to Do / Someday</h2>
-          <button class="btn btn-xs btn-ghost" data-jump-view="tasks">Open All</button>
+          <h2 class="card-title">Someday</h2>
+          <button class="btn btn-xs btn-ghost" data-jump-view="tasks">Open all</button>
         </div>
         <div class="item-list">${wantHtml}</div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">📝 Recent Notes</h2>
-          <button class="btn btn-xs btn-ghost" data-jump-view="notes">Open Notes</button>
+          <h2 class="card-title">Recent Notes</h2>
+          <button class="btn btn-xs btn-ghost" data-jump-view="notes">Open notes</button>
         </div>
         <div class="item-list">${notesHtml}</div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">🎨 &amp; 🎮 Active Hobbies</h2>
+          <h2 class="card-title">Active Hobbies</h2>
+          <button class="btn btn-xs btn-ghost" data-jump-view="hobbies">Open all</button>
         </div>
         ${hobbyHtml}
       </div>
@@ -952,7 +994,7 @@ async function renderHub() {
       const res = await api(`/api/tasks/${btn.dataset.hubCycle}`, { method: "PATCH", body: { status: next } });
       for (const pu of res.item?.parent_updates || []) {
         const sfx = pu.target_days ? ` (${pu.days_completed}/${pu.target_days} days)` : "";
-        toast(`✓ Updated parent goal: ${pu.parent_title}${sfx}`, "success");
+        toast(`Updated goal: ${pu.parent_title}${sfx}`, "success");
       }
       await renderHub();
     });
@@ -973,12 +1015,18 @@ async function renderHub() {
   el.querySelectorAll("[data-hub-promote]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/api/tasks/${btn.dataset.hubPromote}`, { method: "PATCH", body: { list_type: "daily" } });
-      toast("Moved to Daily Tasks", "success");
+      toast("Moved to Active Tasks", "success");
       await renderHub();
     });
   });
   el.querySelectorAll("[data-jump-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.jumpView));
+  });
+  el.querySelectorAll("[data-jump-hobby-cat]").forEach((row) => {
+    row.addEventListener("click", () => {
+      state.hobbyCategory = row.dataset.jumpHobbyCat || "all";
+      switchView("hobbies");
+    });
   });
   el.querySelectorAll("[data-jump-note]").forEach((card) => {
     card.addEventListener("click", () => {
@@ -987,7 +1035,10 @@ async function renderHub() {
       state.notesQuery = "";
       state.noteDraft = null;
       state.activeNoteId = Number(card.dataset.jumpNote);
-      state.noteEditorMode = "read";
+      state.noteEditorMode = "write";
+      state.notePanelDetails = false;
+      state.notePanelFormat = false;
+      state.notePanelAi = false;
       switchView("notes");
     });
   });
@@ -1015,7 +1066,7 @@ async function renderTasks() {
       const sfx = pu.target_days
         ? ` (${pu.days_completed}/${pu.target_days} days)`
         : (pu.done_today ? ` (Done Today)` : "");
-      toast(`🔗 Updated goal: ${pu.parent_title}${sfx}`, "success");
+      toast(`Updated goal: ${pu.parent_title}${sfx}`, "success");
     }
   };
 
@@ -1048,13 +1099,13 @@ async function renderTasks() {
       : null;
 
     const parentSelectHtml = isToday && parentCandidates.length
-      ? `<select class="parent-link-select" data-link-parent="${t.id}" title="Link to larger goal">
+      ? `<select class="parent-link-select" data-link-parent="${t.id}" title="Link to general task">
           <option value="">Independent task</option>
           ${parentCandidates
             .filter((p) => p.id !== t.id)
             .map(
               (p) =>
-                `<option value="${p.id}" ${Number(t.parent_task_id) === Number(p.id) ? "selected" : ""}>🔗 ${esc(p.title.slice(0, 34))}</option>`
+                `<option value="${p.id}" ${Number(t.parent_task_id) === Number(p.id) ? "selected" : ""}>${esc(p.title.slice(0, 34))}</option>`
             )
             .join("")}
         </select>`
@@ -1072,19 +1123,19 @@ async function renderTasks() {
     const inferredMins = inferTaskTimerMinutes(t);
     const studyBtn = !isWant && !t.done
       ? (isFocusingThis
-          ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Currently timed — open Focus Timer">⏱️ Focusing</button>`
-          : `<button type="button" class="btn btn-xs btn-ghost" data-study-task="${t.id}" title="Start Focus Timer linked to this task &amp; its note">▶ ${inferredMins ? `${inferredMins}m` : "Focus"}</button>`)
+          ? `<button type="button" class="btn btn-xs btn-focusing" data-jump-active-timer="1" title="Open Focus Timer">Focusing</button>`
+          : `<button type="button" class="btn btn-xs btn-ghost" data-study-task="${t.id}" title="Start Focus Timer linked to this task">${inferredMins ? `${inferredMins}m` : "Focus"}</button>`)
       : "";
 
     const hasLinkedNote = Boolean(t.note_id);
     const noteDrawerOpen = Boolean(state.expandedTaskNotes[t.id]);
-    const noteToggleBtn = `<button type="button" class="btn btn-xs ${hasLinkedNote ? "btn-primary" : "btn-ghost"}" data-toggle-task-note="${t.id}" title="${hasLinkedNote ? `Connected note: ${esc(t.note_title)}` : "Record notes connected to this task"}">${hasLinkedNote ? "📝 Note ✓" : "📝 Note"}</button>`;
+    const noteToggleBtn = `<button type="button" class="btn btn-xs ${hasLinkedNote ? "btn-primary" : "btn-ghost"}" data-toggle-task-note="${t.id}" title="${hasLinkedNote ? `Connected note: ${esc(t.note_title)}` : "Record notes connected to this task"}">${hasLinkedNote ? "Note ✓" : "Note"}</button>`;
 
     const modeSwitcherHtml = isGoal
       ? `<div class="mode-mini-switch">
-          <button type="button" class="mode-mini-btn ${mode === "percent" ? "active" : ""}" data-set-mode="${t.id}" data-mode="percent" title="Non-countable progress bar & log">📊 Bar</button>
-          <button type="button" class="mode-mini-btn ${mode === "days" ? "active" : ""}" data-set-mode="${t.id}" data-mode="days" title="Daily countable checkboxes">📅 Days</button>
-          <button type="button" class="mode-mini-btn ${mode === "checklist" ? "active" : ""}" data-set-mode="${t.id}" data-mode="checklist" title="Step checklist">☑️ Steps</button>
+          <button type="button" class="mode-mini-btn ${mode === "percent" ? "active" : ""}" data-set-mode="${t.id}" data-mode="percent" title="Progress bar & log">Bar</button>
+          <button type="button" class="mode-mini-btn ${mode === "days" ? "active" : ""}" data-set-mode="${t.id}" data-mode="days" title="Daily checkboxes">Days</button>
+          <button type="button" class="mode-mini-btn ${mode === "checklist" ? "active" : ""}" data-set-mode="${t.id}" data-mode="checklist" title="Step checklist">Steps</button>
         </div>`
       : "";
 
@@ -1116,7 +1167,7 @@ async function renderTasks() {
         trackingBodyHtml = `
           <div class="progress-control-box">
             <div class="progress-slider-row">
-              <strong style="min-width:38px;color:var(--accent-hover);">${pctVal}%</strong>
+              <strong class="text-accent" style="min-width:38px;">${pctVal}%</strong>
               <div class="progress-bar" style="flex:1;margin:0;min-width:120px;"><div class="progress-fill" style="width:${pctVal}%;"></div></div>
               <button type="button" class="btn btn-xs btn-ghost" data-prog-delta="${t.id}" data-delta="10">+10%</button>
               <button type="button" class="btn btn-xs btn-ghost" data-prog-delta="${t.id}" data-delta="25">+25%</button>
@@ -1172,16 +1223,16 @@ async function renderTasks() {
             <span style="font-size:12px;">
               ${
                 hasLinkedNote
-                  ? `<strong>📝 Connected Note:</strong> ${esc(t.note_title)}${t.note_preview ? ` <span style="color:var(--muted);">— ${esc(t.note_preview)}</span>` : ""}`
-                  : `<span style="color:var(--muted);">No connected note yet — recording below automatically creates &amp; links one in Notes.</span>`
+                  ? `<strong>Connected note:</strong> ${esc(t.note_title)}${t.note_preview ? ` <span style="color:var(--muted);">— ${esc(t.note_preview)}</span>` : ""}`
+                  : `<span style="color:var(--muted);">No connected note yet — saving below creates one in Notes.</span>`
               }
             </span>
-            <button type="button" class="btn btn-xs btn-ghost" data-open-task-note="${t.id}">Open in Notes ↗</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-open-task-note="${t.id}">Open in Notes</button>
           </div>
           ${
             noteDrawerOpen
               ? `<form class="inline-form" data-task-note-form="${t.id}" style="margin:0;">
-                  <input class="input grow" name="task_note_text" type="text" placeholder="Write a quick note for this task (saved directly to its Markdown note)…" required />
+                  <input class="input grow" name="task_note_text" type="text" placeholder="Write a quick note for this task…" required />
                   <button type="submit" class="btn btn-xs btn-primary">Save Note</button>
                 </form>`
               : ""
@@ -1192,7 +1243,7 @@ async function renderTasks() {
     return `
     <div class="task-card ${esc(t.status)}">
       <div style="display:flex;align-items:flex-start;gap:10px;">
-        <button type="button" class="status-btn ${esc(t.status)}" data-task-cycle="${t.id}" data-cur="${esc(t.status)}" title="Cycle: Not Started → Partially Completed → Completed">
+        <button type="button" class="status-btn ${esc(t.status)}" data-task-cycle="${t.id}" data-cur="${esc(t.status)}" title="Cycle status">
           ${taskStatusIcon(t.status)}
         </button>
         <div class="row-main">
@@ -1209,8 +1260,8 @@ async function renderTasks() {
           ${parentSelectHtml}
           ${
             isWant
-              ? `<button class="btn btn-xs btn-ghost" data-move-list="${t.id}" data-target="daily" title="Move to Tasks">→ Tasks</button>`
-              : `<button class="btn btn-xs btn-ghost" data-move-list="${t.id}" data-target="want_to_do" title="Move to Someday">→ Someday</button>`
+              ? `<button class="btn btn-xs btn-ghost" data-move-list="${t.id}" data-target="daily" title="Move to Tasks">To tasks</button>`
+              : `<button class="btn btn-xs btn-ghost" data-move-list="${t.id}" data-target="want_to_do" title="Move to Someday">To someday</button>`
           }
           <button class="btn btn-xs btn-danger" data-del-task="${t.id}" title="Delete">✕</button>
         </div>
@@ -1220,9 +1271,9 @@ async function renderTasks() {
 
   const tabs = [
     { key: "all", label: "All" },
-    { key: "not_started", label: "○ Not Started" },
-    { key: "partially_completed", label: "◐ Partially Completed" },
-    { key: "completed", label: "✓ Completed" },
+    { key: "not_started", label: "Not Started" },
+    { key: "partially_completed", label: "In Progress" },
+    { key: "completed", label: "Completed" },
   ];
 
   const isTodayTab = state.taskTab === "today";
@@ -1230,37 +1281,37 @@ async function renderTasks() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">✅ Tasks</h1>
-        <p class="view-sub">Switch between Tasks for Today and Tasks in General — with daily checkboxes, progress bars, and connected Notes</p>
+        <h1 class="view-title">Tasks</h1>
+        <p class="view-sub">Tasks for Today and Tasks in General, with daily check-ins, progress bars, and connected notes</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button id="tasks-auto-link-btn" type="button" class="btn btn-ghost btn-sm" title="Scan Today's tasks and connect them to matching General tasks">
-          🔗 Auto-Link Today's Tasks
+          Auto-link Today's tasks
         </button>
       </div>
     </div>
 
     <div class="stat-strip">
       <div class="stat-card">
-        <span class="stat-label">📌 Tasks for Today</span>
-        <span class="stat-value">${todayDoneCnt} / ${allTodayAll.length} <span style="font-size:13px;color:var(--muted)">done</span></span>
+        <span class="stat-label">Tasks for Today</span>
+        <span class="stat-value">${todayDoneCnt} / ${allTodayAll.length} <span class="text-muted" style="font-size:12.5px;font-weight:500;">done</span></span>
       </div>
       <div class="stat-card">
-        <span class="stat-label">🎯 Tasks in General</span>
-        <span class="stat-value" style="color:var(--gym)">${allGoalsAll.filter((t) => !t.done).length} <span style="font-size:13px;color:var(--muted)">active (${allGoalsAll.length} total)</span></span>
+        <span class="stat-label">Tasks in General</span>
+        <span class="stat-value text-gym">${allGoalsAll.filter((t) => !t.done).length} <span class="text-muted" style="font-size:12.5px;font-weight:500;">active (${allGoalsAll.length} total)</span></span>
       </div>
       <div class="stat-card" id="tasks-study-card" style="cursor:pointer" title="Open Focus Timer (Alt+4)">
-        <span class="stat-label">⏱️ Studied Today</span>
-        <span id="tasks-study-today-val" class="stat-value" style="color:var(--accent-hover)">${esc(formatDurationHuman(stats.today_seconds || 0))} <span style="font-size:13px;color:var(--muted)">(${stats.today_sessions_count || 0} sessions)</span></span>
+        <span class="stat-label">Studied Today</span>
+        <span id="tasks-study-today-val" class="stat-value text-accent">${esc(formatDurationHuman(stats.today_seconds || 0))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${stats.today_sessions_count || 0} sessions)</span></span>
       </div>
     </div>
 
     <div class="task-primary-tabs">
       <button type="button" class="task-primary-tab ${isTodayTab ? "active" : ""}" data-task-tab="today">
-        📌 Tasks for Today <span class="badge badge-accent">${allTodayAll.length}</span>
+        Tasks for Today <span class="badge badge-accent">${allTodayAll.length}</span>
       </button>
       <button type="button" class="task-primary-tab ${!isTodayTab ? "active" : ""}" data-task-tab="general">
-        🎯 Tasks in General <span class="badge badge-gym">${allGoalsAll.length}</span>
+        Tasks in General <span class="badge badge-gym">${allGoalsAll.length}</span>
       </button>
     </div>
 
@@ -1282,7 +1333,7 @@ async function renderTasks() {
             ${buildDailyRolloverHtml(dailyPlan)}
             <div class="card">
               <div class="card-header">
-                <h2 class="card-title">📌 Tasks for Today <span class="badge badge-accent">${todayTasks.filter((x) => !x.done).length} open</span></h2>
+                <h2 class="card-title">Tasks for Today <span class="badge badge-accent">${todayTasks.filter((x) => !x.done).length} open</span></h2>
               </div>
               <form id="form-today-task" class="inline-form">
                 <input id="today-title" class="input grow" type="text" placeholder="Today's task… e.g. LeetCode today (30m) — auto-links to general tasks" required />
@@ -1290,7 +1341,7 @@ async function renderTasks() {
                   parentCandidates.length
                     ? `<select id="today-parent-select">
                         <option value="">Auto-detect general task</option>
-                        ${parentCandidates.map((p) => `<option value="${p.id}">🔗 ${esc(p.title)}</option>`).join("")}
+                        ${parentCandidates.map((p) => `<option value="${p.id}">${esc(p.title)}</option>`).join("")}
                       </select>`
                     : ""
                 }
@@ -1304,15 +1355,15 @@ async function renderTasks() {
           : `
             <div class="card">
               <div class="card-header">
-                <h2 class="card-title">🎯 Tasks in General <span class="badge badge-gym">${goalTasks.filter((x) => !x.done).length} active</span></h2>
+                <h2 class="card-title">Tasks in General <span class="badge badge-gym">${goalTasks.filter((x) => !x.done).length} active</span></h2>
               </div>
               <form id="form-general-task" class="inline-form">
                 <input id="daily-title" class="input grow" type="text" placeholder="General task… e.g. 'Graduation Project Surveys' or 'LeetCode 1h daily for 10 days'" required />
                 <select id="gen-mode" title="Progress style" style="width:155px;">
                   <option value="auto">Auto progress style</option>
-                  <option value="percent">📊 Progress bar</option>
-                  <option value="days">📅 Daily checkboxes</option>
-                  <option value="checklist">☑️ Step checklist</option>
+                  <option value="percent">Progress bar</option>
+                  <option value="days">Daily checkboxes</option>
+                  <option value="checklist">Step checklist</option>
                 </select>
                 <input id="daily-timeline" class="input" type="text" placeholder="Timeline (e.g. Next 10 days)" style="width:155px" />
                 <input id="daily-frequency" class="input" type="text" placeholder="Daily target / notes" style="width:145px" />
@@ -1330,7 +1381,7 @@ async function renderTasks() {
             </div>
 
             <details class="card someday-details">
-              <summary>🌟 Want to Do / Someday (${want.filter((x) => !x.done).length} open · ${want.length} total)</summary>
+              <summary>Someday / Want to Do (${want.filter((x) => !x.done).length} open · ${want.length} total)</summary>
               <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
                 <form id="form-want-task" class="inline-form">
                   <input id="want-title" class="input grow" type="text" placeholder="Thing you want to do someday…" required />
@@ -1361,9 +1412,9 @@ async function renderTasks() {
   el.querySelector("#tasks-auto-link-btn")?.addEventListener("click", async () => {
     const res = await api("/api/tasks/auto-link", { method: "POST" });
     if (res.count > 0) {
-      toast(`🔗 Linked ${res.count} Today task${res.count === 1 ? "" : "s"} to general tasks!`, "success");
+      toast(`Linked ${res.count} Today task${res.count === 1 ? "" : "s"} to general tasks`, "success");
     } else if (res.ambiguous?.length) {
-      toast(`${res.ambiguous.length} task(s) had unsure matches — link via dropdown or ask Voice Agent.`, "info");
+      toast(`${res.ambiguous.length} task(s) had unsure matches — link via dropdown or ask Agent.`, "info");
     } else {
       toast("All Today tasks are already organized.", "info");
     }
@@ -1523,7 +1574,10 @@ async function renderTasks() {
         state.notesQuery = "";
         state.noteDraft = null;
         state.activeNoteId = res.note.id;
-        state.noteEditorMode = res.created ? "edit" : "read";
+        state.noteEditorMode = "write";
+        state.notePanelDetails = false;
+        state.notePanelFormat = false;
+        state.notePanelAi = false;
         await switchView("notes");
       }
     });
@@ -2056,7 +2110,7 @@ function applyMdToolbarAction(textarea, action) {
   }
 }
 
-function buildMdToolbarHtml(isNew = false) {
+function buildMdToolbarHtml() {
   return `
     <div class="md-toolbar">
       <div class="md-toolbar-group">
@@ -2067,28 +2121,226 @@ function buildMdToolbarHtml(isNew = false) {
       <div class="md-toolbar-group">
         <button type="button" class="md-tool-btn" data-md-tool="bold" title="Bold"><strong>B</strong></button>
         <button type="button" class="md-tool-btn" data-md-tool="italic" title="Italic"><em>I</em></button>
-        <button type="button" class="md-tool-btn" data-md-tool="highlight" title="Highlight ==text==">🖍️</button>
+        <button type="button" class="md-tool-btn" data-md-tool="highlight" title="Highlight ==text==">Highlight</button>
         <button type="button" class="md-tool-btn" data-md-tool="inline_code" title="Inline Code">&lt;/&gt;</button>
       </div>
       <div class="md-toolbar-group">
-        <button type="button" class="md-tool-btn" data-md-tool="ul" title="Bullet List">• List</button>
+        <button type="button" class="md-tool-btn" data-md-tool="ul" title="Bullet List">List</button>
         <button type="button" class="md-tool-btn" data-md-tool="ol" title="Numbered List">1. List</button>
-        <button type="button" class="md-tool-btn" data-md-tool="chk" title="Checklist Item">☑ Task</button>
+        <button type="button" class="md-tool-btn" data-md-tool="chk" title="Checklist Item">Checklist</button>
       </div>
       <div class="md-toolbar-group">
-        <button type="button" class="md-tool-btn" data-md-tool="callout" title="Insert Note Callout">💡 Callout</button>
-        <button type="button" class="md-tool-btn" data-md-tool="code_block" title="Code Block">{ } Block</button>
-        <button type="button" class="md-tool-btn" data-md-tool="table" title="Insert Table">⊞ Table</button>
-        <button type="button" class="md-tool-btn" data-md-tool="hr" title="Section Divider">—</button>
-      </div>
-      <div class="md-toolbar-group" style="margin-left:auto;">
-        <span style="font-size:11px;color:var(--muted);align-self:center;padding:0 4px;">Templates:</span>
-        <button type="button" class="md-tool-btn" data-note-tpl="lecture" title="Lecture Note Template">${isNew ? "🎓 Lecture" : "+ Lecture"}</button>
-        <button type="button" class="md-tool-btn" data-note-tpl="project" title="Project Note Template">${isNew ? "🚀 Project" : "+ Project"}</button>
-        <button type="button" class="md-tool-btn" data-note-tpl="study" title="Study Note Template">${isNew ? "📖 Study" : "+ Study"}</button>
+        <button type="button" class="md-tool-btn" data-md-tool="callout" title="Insert Note Callout">Callout</button>
+        <button type="button" class="md-tool-btn" data-md-tool="code_block" title="Code Block">Code</button>
+        <button type="button" class="md-tool-btn" data-md-tool="table" title="Insert Table">Table</button>
+        <button type="button" class="md-tool-btn" data-md-tool="hr" title="Divider">—</button>
       </div>
     </div>
   `;
+}
+
+function buildNoteListItemInnerHtml(n) {
+  const c = n.checklist;
+  const chkTxt = c && c.total ? `<span>${c.done}/${c.total}</span>` : "";
+  const preview = n.summary || stripMarkdownPreview(n.content, 72) || "Empty note";
+  return `
+    <div class="note-item-title-row">
+      <span class="note-item-title-text">${esc(n.title || "Untitled")}</span>
+      ${n.pinned ? `<span class="badge" style="margin-left:auto;">Pin</span>` : ""}
+    </div>
+    <div class="note-card-preview">${esc(preview)}</div>
+    <div class="note-item-meta">
+      <span>${esc((n.updated_at || "").slice(0, 10))}</span>
+      ${n.folder ? `<span>· ${esc(n.folder)}</span>` : ""}
+      ${chkTxt ? `<span>· ${chkTxt}</span>` : ""}
+    </div>
+  `;
+}
+
+function setNoteSaveStatusUi(label, isUnsaved = false) {
+  state.noteSaveStatus = label;
+  const statusEl = document.getElementById("note-save-status");
+  if (statusEl) {
+    statusEl.textContent = label;
+    statusEl.classList.toggle("unsaved", Boolean(isUnsaved));
+  }
+}
+
+function syncSavedNoteIntoDom(savedNote, wasNew) {
+  if (!savedNote) return;
+  const idx = state.notes.findIndex((x) => Number(x.id) === Number(savedNote.id));
+  if (idx >= 0) {
+    state.notes[idx] = savedNote;
+  } else {
+    state.notes.unshift(savedNote);
+  }
+
+  const scrollEl = document.querySelector(".notes-scroll-list");
+  if (scrollEl) {
+    scrollEl.querySelector(".empty-state")?.remove();
+    let card = scrollEl.querySelector(`[data-select-note="${savedNote.id}"]`);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "note-list-item";
+      card.dataset.selectNote = String(savedNote.id);
+      card.addEventListener("click", async () => {
+        if (Number(card.dataset.selectNote) === Number(state.activeNoteId)) return;
+        await flushNoteAutoSave();
+        state.activeNoteId = Number(card.dataset.selectNote);
+        state.noteDraft = null;
+        state.noteEditorMode = "write";
+        state.notePanelDetails = false;
+        state.notePanelFormat = false;
+        state.notePanelAi = false;
+        await renderNotes();
+      });
+      scrollEl.prepend(card);
+    }
+    scrollEl.querySelectorAll(".note-list-item").forEach((el) => {
+      el.classList.toggle("active", Number(el.dataset.selectNote) === Number(savedNote.id));
+    });
+    card.innerHTML = buildNoteListItemInnerHtml(savedNote);
+  }
+
+  const updatedEl = document.getElementById("note-doc-updated");
+  if (updatedEl) {
+    updatedEl.textContent = `Updated ${String(savedNote.updated_at || "").slice(0, 16).replace("T", " ")}`;
+  }
+
+  if (wasNew) {
+    const pinBtn = document.getElementById("note-pin-btn");
+    const delBtn = document.getElementById("note-del-btn");
+    if (pinBtn) {
+      pinBtn.classList.remove("hidden");
+      pinBtn.classList.toggle("active", Boolean(savedNote.pinned));
+      pinBtn.textContent = savedNote.pinned ? "Pinned" : "Pin";
+    }
+    if (delBtn) delBtn.classList.remove("hidden");
+  }
+}
+
+async function flushNoteAutoSave({ forceToast = false } = {}) {
+  if (state.noteSaveTimer) {
+    clearTimeout(state.noteSaveTimer);
+    state.noteSaveTimer = null;
+  }
+  if (state.noteSaveInFlight) {
+    state.noteSavePending = true;
+    await state.noteSaveInFlight;
+    if (!state.noteDraft?.dirty) {
+      if (forceToast) toast("Saved", "success");
+      return;
+    }
+  }
+
+  const runPersist = async () => {
+    while (state.noteDraft && state.noteDraft.dirty) {
+      state.noteSavePending = false;
+      const draft = state.noteDraft;
+      const snap = {
+        id: draft.id,
+        title: draft.title,
+        folder: draft.folder,
+        summary: draft.summary,
+        tags: draft.tags,
+        content: draft.content,
+      };
+      if (snap.id === -1 && !snap.title.trim() && !snap.content.trim()) {
+        draft.dirty = false;
+        setNoteSaveStatusUi("New note", false);
+        break;
+      }
+
+      setNoteSaveStatusUi("Saving…", false);
+      let savedNote = null;
+      const wasNew = snap.id === -1;
+      if (wasNew) {
+        const saveToFolder = Boolean(document.getElementById("note-save-folder")?.checked);
+        const res = await api("/api/notes", {
+          method: "POST",
+          body: {
+            title: snap.title.trim(),
+            folder: snap.folder.trim(),
+            summary: snap.summary.trim(),
+            tags: snap.tags.trim(),
+            content: snap.content,
+            save_to_folder: saveToFolder,
+          },
+        });
+        savedNote = res.item;
+        if (state.noteDraft === draft) {
+          draft.id = savedNote.id;
+          state.activeNoteId = savedNote.id;
+          if (!snap.title.trim() && !draft.title.trim() && savedNote.title) {
+            draft.title = savedNote.title;
+            const titleEl = document.getElementById("note-edit-title");
+            if (titleEl && !titleEl.value.trim()) {
+              titleEl.value = savedNote.title;
+            }
+          }
+        }
+      } else {
+        const res = await api(`/api/notes/${snap.id}`, {
+          method: "PATCH",
+          body: {
+            title: snap.title,
+            folder: snap.folder,
+            summary: snap.summary,
+            tags: snap.tags,
+            content: snap.content,
+          },
+        });
+        savedNote = res.item;
+      }
+
+      if (state.noteDraft === draft) {
+        const stillSame =
+          draft.title === snap.title &&
+          draft.folder === snap.folder &&
+          draft.summary === snap.summary &&
+          draft.tags === snap.tags &&
+          draft.content === snap.content;
+        draft.dirty = !stillSame || Boolean(state.noteSavePending);
+      }
+      syncSavedNoteIntoDom(savedNote, wasNew);
+      if (!state.noteDraft?.dirty) {
+        setNoteSaveStatusUi("Saved", false);
+      }
+    }
+  };
+
+  const p = runPersist();
+  state.noteSaveInFlight = p;
+  try {
+    await p;
+    if (forceToast && !state.noteDraft?.dirty) {
+      toast("Note saved", "success");
+    }
+  } catch (err) {
+    setNoteSaveStatusUi("Save failed", true);
+    toast(err.message || "Could not save note", "error");
+  } finally {
+    if (state.noteSaveInFlight === p) {
+      state.noteSaveInFlight = null;
+    }
+  }
+}
+
+function scheduleNoteAutoSave() {
+  if (state.noteSaveTimer) {
+    clearTimeout(state.noteSaveTimer);
+  }
+  setNoteSaveStatusUi("Unsaved…", true);
+  state.noteSaveTimer = setTimeout(() => {
+    state.noteSaveTimer = null;
+    flushNoteAutoSave();
+  }, 800);
+}
+
+function autoResizeNoteTextarea(ta) {
+  if (!ta) return;
+  ta.style.height = "auto";
+  ta.style.height = `${Math.max(420, ta.scrollHeight)}px`;
 }
 
 async function renderNotes() {
@@ -2149,257 +2401,234 @@ async function renderNotes() {
         dirty: false,
       };
     }
-    if (state.noteEditorMode === "read") {
-      state.noteEditorMode = "split";
-    }
   }
 
   const draft = state.noteDraft;
-  const isNew = !active;
+  const isNew = draft.id === -1;
   const hasSyncFolder = Boolean(state.settings?.notes_folder);
   const foldersInfo = state.noteFolders;
   const folderOptions = (foldersInfo.folders || []).map((f) => f.name);
-
-  const noteChkBadge = (n) => {
-    const c = n.checklist;
-    if (!c || !c.total) return "";
-    if (c.status === "completed") return `<span class="badge badge-gym">✓ ${c.done}/${c.total}</span>`;
-    if (c.status === "partially_completed") return `<span class="badge badge-art">◐ ${c.done}/${c.total}</span>`;
-    return `<span class="badge">☐ ${c.done}/${c.total}</span>`;
-  };
-
-  const folderPillHtml = (key, label, count) => `
-    <button type="button" class="folder-pill ${state.notesFolder === key ? "active" : ""}" data-folder-filter="${esc(key)}">
-      <span>${label}</span>
-      <span class="folder-count">${count}</span>
-    </button>
-  `;
-
-  const editorMode = isNew && state.noteEditorMode === "read" ? "split" : state.noteEditorMode;
+  const editorMode = state.noteEditorMode === "preview" ? "preview" : "write";
   const wordCount = (draft.content || "").trim() ? (draft.content || "").trim().split(/\s+/).length : 0;
+  const hasCheckboxes = /^\s*[-*]\s*\[[ xX]\]/m.test(draft.content || "");
+
+  const parsedTags = draft.tags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const hasMetaChips = Boolean(
+    draft.folder.trim() ||
+    parsedTags.length ||
+    draft.summary.trim() ||
+    (active && active.linked_tasks && active.linked_tasks.length)
+  );
+  const statusInitial = draft.dirty ? "Unsaved…" : (isNew ? "New note" : "Saved");
 
   const el = document.getElementById("view-notes");
   el.innerHTML = `
-    <div class="view-header">
-      <div>
-        <h1 class="view-title">📝 Structured Notes</h1>
-        <p class="view-sub">Notebooks, rich Markdown (Read / Split / Edit), interactive checklists &amp; ✨ AI note organizer</p>
-      </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button id="notes-sync-btn" class="btn btn-ghost btn-sm" ${hasSyncFolder ? "" : "title='Configure a folder in Settings first'"}>
-          🔄 Sync Folder
-        </button>
-        <button id="notes-new-btn" class="btn btn-primary btn-sm">+ New Note</button>
-      </div>
-    </div>
-
-    <div class="notes-layout">
-      <!-- Left Sidebar: Notebooks, Search/Sort, Tag Filters & Note Cards -->
-      <div class="card notes-sidebar-card">
-        <div class="folder-pills">
-          ${folderPillHtml("all", "🗂️ All", foldersInfo.total || 0)}
-          ${folderPillHtml("__pinned__", "📌 Pinned", foldersInfo.pinned || 0)}
-          ${(foldersInfo.folders || [])
-            .map((f) =>
-              folderPillHtml(
-                f.name,
-                `${FOLDER_ICONS[f.name] || "📁"} ${esc(f.name)}`,
-                f.count
-              )
-            )
-            .join("")}
-          ${foldersInfo.unfiled > 0 ? folderPillHtml("__unfiled__", "📥 Unfiled", foldersInfo.unfiled) : ""}
+    <div class="notes-shell">
+      <!-- Left Pane: Minimal Note Index -->
+      <div class="notes-list-pane">
+        <div class="notes-list-head">
+          <input id="notes-search-input" class="input" type="search" placeholder="Search notes…" value="${esc(state.notesQuery)}" />
+          <button id="notes-new-btn" type="button" class="btn btn-primary btn-sm" title="Create a new note">+ New</button>
         </div>
 
-        <div class="field-row" style="gap:6px;">
-          <input id="notes-search-input" class="input" type="search" placeholder="Search title, body, #tags…" value="${esc(state.notesQuery)}" />
-          <select id="notes-sort-select" style="flex:0 0 auto;padding:7px 8px;font-size:12px;" title="Sort notes">
-            <option value="updated" ${state.notesSort === "updated" ? "selected" : ""}>Updated</option>
-            <option value="created" ${state.notesSort === "created" ? "selected" : ""}>Created</option>
-            <option value="title" ${state.notesSort === "title" ? "selected" : ""}>Title A–Z</option>
+        <div class="notes-list-subrow">
+          <select id="notes-folder-select" class="notes-folder-select" title="Filter by notebook">
+            <option value="all" ${state.notesFolder === "all" ? "selected" : ""}>All Notes (${foldersInfo.total || 0})</option>
+            <option value="__pinned__" ${state.notesFolder === "__pinned__" ? "selected" : ""}>Pinned (${foldersInfo.pinned || 0})</option>
+            ${(foldersInfo.folders || [])
+              .map(
+                (f) =>
+                  `<option value="${esc(f.name)}" ${state.notesFolder === f.name ? "selected" : ""}>${esc(f.name)} (${f.count})</option>`
+              )
+              .join("")}
+            ${foldersInfo.unfiled > 0 ? `<option value="__unfiled__" ${state.notesFolder === "__unfiled__" ? "selected" : ""}>Unfiled (${foldersInfo.unfiled})</option>` : ""}
           </select>
+          <button id="notes-more-toggle" type="button" class="btn btn-quiet ${state.notePanelFilters ? "active" : ""}" title="Sort, tags, and sync options">
+            Filter
+          </button>
         </div>
 
         ${
-          state.noteTags.length
-            ? `<div class="tag-filter-row">
-                ${state.noteTags
-                  .slice(0, 14)
-                  .map(
-                    (t) =>
-                      `<button type="button" class="tag-chip ${state.notesTag.toLowerCase() === t.name.toLowerCase() ? "active" : ""}" data-tag-filter="${esc(t.name)}">#${esc(t.name)} <span>(${t.count})</span></button>`
-                  )
-                  .join("")}
+          state.notePanelFilters
+            ? `<div class="notes-more-panel">
+                <div class="field-row" style="gap:6px;">
+                  <select id="notes-sort-select" style="flex:1;padding:4px 8px;font-size:12px;" title="Sort order">
+                    <option value="updated" ${state.notesSort === "updated" ? "selected" : ""}>Sort: Updated</option>
+                    <option value="created" ${state.notesSort === "created" ? "selected" : ""}>Sort: Created</option>
+                    <option value="title" ${state.notesSort === "title" ? "selected" : ""}>Sort: Title A–Z</option>
+                  </select>
+                  <button id="notes-sync-btn" type="button" class="btn btn-xs btn-ghost" ${hasSyncFolder ? "" : "title='Configure a folder in Settings first'"}>
+                    Sync
+                  </button>
+                </div>
+                ${
+                  state.noteTags.length
+                    ? `<div class="tag-filter-row">
+                        ${state.noteTags
+                          .slice(0, 14)
+                          .map(
+                            (t) =>
+                              `<button type="button" class="tag-chip ${state.notesTag.toLowerCase() === t.name.toLowerCase() ? "active" : ""}" data-tag-filter="${esc(t.name)}">#${esc(t.name)}</button>`
+                          )
+                          .join("")}
+                      </div>`
+                    : `<div style="font-size:11.5px;color:var(--muted);">No tags yet.</div>`
+                }
               </div>`
             : ""
         }
 
-        <div class="item-list" style="overflow-y:auto;max-height:460px;padding-right:2px;">
+        <div class="notes-scroll-list">
           ${
             items.length
               ? items
                   .map(
                     (n) => `
               <div class="note-list-item ${n.id === state.activeNoteId ? "active" : ""}" data-select-note="${n.id}">
-                <div class="row-title">${n.pinned ? "📌 " : ""}${esc(n.title)}</div>
-                <div class="note-card-preview">${esc(n.summary || stripMarkdownPreview(n.content, 85))}</div>
-                <div class="row-meta">
-                  ${n.folder ? `<span class="badge badge-accent">${FOLDER_ICONS[n.folder] || "📁"} ${esc(n.folder)}</span>` : ""}
-                  <span>${esc(n.updated_at.slice(0, 10))}</span>
-                  ${noteChkBadge(n)}
-                  ${n.source_path ? '<span class="badge">Synced</span>' : ""}
-                  ${n.tags.slice(0, 3).map((t) => `<span class="badge">#${esc(t)}</span>`).join("")}
-                </div>
+                ${buildNoteListItemInnerHtml(n)}
               </div>`
                   )
                   .join("")
-              : '<div class="empty-state">No notes match this filter. Click "+ New Note" to start!</div>'
+              : '<div class="empty-state">No notes yet. Click "+ New" to start writing.</div>'
           }
         </div>
       </div>
 
-      <!-- Right Main Note Workspace -->
-      <div class="card note-workspace-card">
+      <!-- Right Pane: Document-First Editor -->
+      <div class="notes-doc-pane">
         <datalist id="note-folders-datalist">
           ${folderOptions.map((fn) => `<option value="${esc(fn)}"></option>`).join("")}
         </datalist>
 
-        <div class="note-editor">
-          <!-- Title + Primary Actions Bar -->
-          <div class="note-top-bar">
+        <div class="note-doc-topbar">
+          <span id="note-save-status" class="note-save-status ${draft.dirty ? "unsaved" : ""}">${statusInitial}</span>
+          <div class="note-doc-actions">
+            <button id="note-preview-toggle" type="button" class="btn btn-quiet ${editorMode === "preview" ? "active" : ""}" title="Toggle formatted preview">
+              ${editorMode === "preview" ? "Edit" : "Preview"}
+            </button>
+            ${
+              editorMode === "write"
+                ? `<button id="note-format-toggle" type="button" class="btn btn-quiet ${state.notePanelFormat ? "active" : ""}" title="Show formatting tools">Format</button>`
+                : ""
+            }
+            <button id="note-details-toggle" type="button" class="btn btn-quiet ${state.notePanelDetails ? "active" : ""}" title="Folder, tags, summary &amp; templates">
+              Details
+            </button>
+            <button id="note-organize-toggle" type="button" class="btn btn-quiet ${state.notePanelAi ? "active" : ""}" title="Structure or summarize with AI">
+              Organize
+            </button>
+            <button id="note-pin-btn" type="button" class="btn btn-quiet ${active?.pinned ? "active" : ""} ${isNew ? "hidden" : ""}" title="Pin / Unpin note">
+              ${active?.pinned ? "Pinned" : "Pin"}
+            </button>
+            <button id="note-del-btn" type="button" class="btn btn-quiet ${isNew ? "hidden" : ""}" style="color:var(--danger-text);" title="Delete note">
+              Delete
+            </button>
+          </div>
+        </div>
+
+        <div class="notes-doc-scroll">
+          <div class="notes-doc-inner">
             <input
               id="note-edit-title"
-              class="input"
+              class="note-title-bare"
               type="text"
               value="${esc(draft.title)}"
-              placeholder="${isNew ? "New note title (or leave blank & click Organize with AI)…" : "Note title"}"
-              style="flex:1;min-width:190px;font-weight:700;font-size:15.5px;"
+              placeholder="Untitled"
             />
-            <div class="editor-mode-tabs">
-              ${
-                !isNew
-                  ? `<button type="button" class="mode-tab ${editorMode === "read" ? "active" : ""}" data-editor-mode="read">📖 Read</button>`
-                  : ""
-              }
-              <button type="button" class="mode-tab ${editorMode === "split" ? "active" : ""}" data-editor-mode="split">◫ Split</button>
-              <button type="button" class="mode-tab ${editorMode === "edit" ? "active" : ""}" data-editor-mode="edit">✏️ Edit</button>
-            </div>
-          </div>
 
-          <!-- Folder + Tags + AI Organize + Save Bar -->
-          <div class="note-meta-bar">
-            <input
-              id="note-edit-folder"
-              class="input"
-              type="text"
-              list="note-folders-datalist"
-              value="${esc(draft.folder)}"
-              placeholder="📁 Folder (e.g. Lectures)"
-              style="width:165px;font-size:12.5px;"
-            />
-            <input
-              id="note-edit-tags"
-              class="input"
-              type="text"
-              value="${esc(draft.tags)}"
-              placeholder="Tags (comma-separated, e.g. ai, lecture)"
-              style="flex:1;min-width:160px;font-size:12.5px;"
-            />
-            <div class="note-ai-group">
-              <select id="note-organize-style" title="Organization style" style="padding:5px 8px;font-size:12px;">
-                <option value="structured" ${state.noteOrganizeStyle === "structured" ? "selected" : ""}>Structured</option>
-                <option value="lecture" ${state.noteOrganizeStyle === "lecture" ? "selected" : ""}>Lecture Note</option>
-                <option value="concise" ${state.noteOrganizeStyle === "concise" ? "selected" : ""}>Concise TL;DR</option>
-              </select>
-              <button id="note-organize-btn" type="button" class="btn btn-sm btn-art" title="Clean up messy text into structured headings, bullets, summary & takeaways">
-                ✨ Organize with AI
-              </button>
-            </div>
             ${
-              !isNew
-                ? `
-                  <button id="note-pin-btn" type="button" class="btn btn-sm ${active.pinned ? "btn-primary" : "btn-ghost"}" title="Pin / Unpin note">📌</button>
-                  <button id="note-save-btn" type="button" class="btn btn-sm btn-primary" title="Save (Ctrl+S)">
-                    ${draft.dirty ? "● Save" : "Save"}
-                  </button>
-                  <button id="note-del-btn" type="button" class="btn btn-sm btn-danger">Delete</button>
-                `
-                : `<button id="note-create-btn" type="button" class="btn btn-sm btn-primary" title="Create Note (Ctrl+S)">Save Note</button>`
-            }
-          </div>
-
-          <!-- Summary Banner (Read) or Summary Field (Edit/Split) -->
-          ${
-            active && active.linked_tasks && active.linked_tasks.length
-              ? `<div class="linked-task-bar">
-                  <span style="font-size:12px;color:var(--muted);">Connected tasks:</span>
-                  ${active.linked_tasks
-                    .map(
-                      (lt) =>
-                        `<button type="button" class="tag-chip" data-jump-linked-task-tab="${lt.is_today_task ? "today" : "general"}" title="Jump to Tasks">✅ ${esc(lt.title)}</button>`
-                    )
-                    .join("")}
-                </div>`
-              : ""
-          }
-          ${
-            editorMode === "read"
-              ? draft.summary
-                ? `<div class="note-summary-banner"><strong>✨ Summary:</strong> ${esc(draft.summary)}</div>`
+              hasMetaChips
+                ? `<div class="note-meta-chips">
+                    ${draft.folder.trim() ? `<button type="button" class="tag-chip" data-open-note-details="1">${esc(draft.folder.trim())}</button>` : ""}
+                    ${parsedTags.map((tg) => `<button type="button" class="tag-chip" data-open-note-details="1">#${esc(tg)}</button>`).join("")}
+                    ${
+                      active && active.linked_tasks && active.linked_tasks.length
+                        ? active.linked_tasks
+                            .map(
+                              (lt) =>
+                                `<button type="button" class="tag-chip" data-jump-linked-task-tab="${lt.is_today_task ? "today" : "general"}" title="Open connected task">${esc(lt.title)}</button>`
+                            )
+                            .join("")
+                        : ""
+                    }
+                  </div>`
                 : ""
-              : `<input id="note-edit-summary" class="input" type="text" value="${esc(draft.summary)}" placeholder="TL;DR summary (optional — auto-filled by ✨ Organize with AI)" style="font-size:12.5px;color:var(--muted);" />`
-          }
+            }
 
-          <!-- Formatting Toolbar (Edit & Split) -->
-          ${editorMode !== "read" ? buildMdToolbarHtml(isNew) : ""}
+            ${
+              state.notePanelDetails
+                ? `<div class="note-details-drawer">
+                    <div class="field-row" style="flex-wrap:wrap;">
+                      <input id="note-edit-folder" class="input" type="text" list="note-folders-datalist" value="${esc(draft.folder)}" placeholder="Folder (optional)" style="width:170px;font-size:12.5px;" />
+                      <input id="note-edit-tags" class="input" type="text" value="${esc(draft.tags)}" placeholder="Tags (comma-separated)" style="flex:1;min-width:160px;font-size:12.5px;" />
+                    </div>
+                    <input id="note-edit-summary" class="input" type="text" value="${esc(draft.summary)}" placeholder="Summary (optional)" style="font-size:12.5px;" />
+                    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                        <span style="font-size:11.5px;color:var(--muted);">Templates:</span>
+                        <button type="button" class="btn btn-xs btn-ghost" data-note-tpl="lecture">Lecture</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-note-tpl="project">Project</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-note-tpl="study">Study</button>
+                      </div>
+                      ${
+                        isNew && hasSyncFolder
+                          ? `<label class="check-row" style="font-size:12px;color:var(--muted);">
+                              <input id="note-save-folder" type="checkbox" checked /> Save .md file in sync folder
+                            </label>`
+                          : ""
+                      }
+                    </div>
+                  </div>`
+                : ""
+            }
 
-          <!-- Body Workspace -->
-          ${
-            editorMode === "read"
-              ? `
-                <div id="note-md-preview" class="markdown-body">${renderMarkdown(draft.content)}</div>
-                <form id="note-add-chk-form" class="sub-add-form" style="margin-top:4px;">
-                  <input id="note-add-chk-input" class="input" type="text" placeholder="+ Add checklist / research-later item directly to this note…" />
-                  <button type="submit" class="btn btn-sm btn-ghost">Add Item</button>
-                </form>
-              `
-              : editorMode === "split"
-              ? `
-                <div class="note-split-pane">
-                  <textarea id="note-edit-content" placeholder="Write Markdown here… Use headings (##), bullets (- ), checklists (- [ ]), callouts (> [!NOTE]), or click a template above.">${esc(draft.content)}</textarea>
-                  <div id="note-md-preview" class="markdown-body note-split-preview">${renderMarkdown(draft.content)}</div>
-                </div>
-              `
-              : `
-                <textarea id="note-edit-content" style="min-height:390px;" placeholder="Write Markdown here…">${esc(draft.content)}</textarea>
-              `
-          }
+            ${
+              state.notePanelAi
+                ? `<div class="note-ai-drawer">
+                    <div class="field-row" style="flex-wrap:wrap;">
+                      <select id="note-organize-style" style="padding:5px 8px;font-size:12.5px;">
+                        <option value="structured" ${state.noteOrganizeStyle === "structured" ? "selected" : ""}>Structured headings &amp; bullets</option>
+                        <option value="lecture" ${state.noteOrganizeStyle === "lecture" ? "selected" : ""}>Lecture note format</option>
+                        <option value="concise" ${state.noteOrganizeStyle === "concise" ? "selected" : ""}>Concise summary</option>
+                      </select>
+                      <button id="note-organize-btn" type="button" class="btn btn-sm btn-primary">Organize with AI</button>
+                    </div>
+                  </div>`
+                : ""
+            }
 
-          ${
-            isNew && hasSyncFolder
-              ? `<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)">
-                  <input id="note-save-folder" type="checkbox" checked /> Also save .md file inside sync folder
-                </label>`
-              : ""
-          }
+            ${state.notePanelFormat && editorMode === "write" ? buildMdToolbarHtml() : ""}
 
-          <div class="row-meta" style="justify-content:space-between;">
-            <span>
-              ${wordCount} words
-              ${active && active.checklist && active.checklist.total ? ` · Checklist ${active.checklist.done}/${active.checklist.total}` : ""}
-              ${editorMode !== "read" ? " · Ctrl+S to save" : ""}
-            </span>
-            <span>
-              ${active ? `Updated ${esc(active.updated_at)}` : "New Note Draft"}
-              ${active && active.source_path ? ` · File: ${esc(active.source_path)}` : ""}
-            </span>
+            ${
+              editorMode === "write"
+                ? `<textarea id="note-edit-content" class="note-body-bare" placeholder="Start writing…">${esc(draft.content)}</textarea>`
+                : `
+                  ${draft.summary ? `<div class="note-summary-banner"><strong>Summary:</strong> ${esc(draft.summary)}</div>` : ""}
+                  <div id="note-md-preview" class="markdown-body">${renderMarkdown(draft.content)}</div>
+                  ${
+                    hasCheckboxes && draft.id > 0
+                      ? `<form id="note-add-chk-form" class="sub-add-form">
+                          <input id="note-add-chk-input" class="input" type="text" placeholder="+ Add checklist item…" />
+                          <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+                        </form>`
+                      : ""
+                  }
+                `
+            }
+
+            <div class="note-doc-footer">
+              <span id="note-word-count">${wordCount} words${active && active.checklist && active.checklist.total ? ` · ${active.checklist.done}/${active.checklist.total} checked` : ""}</span>
+              <span id="note-doc-updated">${active ? `Updated ${esc(active.updated_at.slice(0, 16).replace("T", " "))}` : "Auto-saves as you type · Ctrl+S"}</span>
+            </div>
           </div>
         </div>
       </div>
     </div>
   `;
 
-  // Restore search cursor focus if user was actively typing in search bar
   const searchInput = el.querySelector("#notes-search-input");
   if (restoreSearchFocus && searchInput) {
     searchInput.focus();
@@ -2412,25 +2641,33 @@ async function renderNotes() {
   searchInput.addEventListener("input", () => {
     state.notesQuery = searchInput.value;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => renderNotes(), 180);
+    searchTimer = setTimeout(async () => {
+      await flushNoteAutoSave();
+      await renderNotes();
+    }, 180);
   });
 
-  el.querySelector("#notes-sort-select").addEventListener("change", async (e) => {
+  el.querySelector("#notes-folder-select")?.addEventListener("change", async (e) => {
+    await flushNoteAutoSave();
+    state.notesFolder = e.target.value;
+    state.noteDraft = null;
+    if (state.activeNoteId === -1) state.activeNoteId = null;
+    await renderNotes();
+  });
+
+  el.querySelector("#notes-more-toggle")?.addEventListener("click", () => {
+    state.notePanelFilters = !state.notePanelFilters;
+    renderNotes();
+  });
+
+  el.querySelector("#notes-sort-select")?.addEventListener("change", async (e) => {
     state.notesSort = e.target.value;
     await renderNotes();
   });
 
-  el.querySelectorAll("[data-folder-filter]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.notesFolder = btn.dataset.folderFilter;
-      state.noteDraft = null;
-      if (state.activeNoteId === -1) state.activeNoteId = null;
-      await renderNotes();
-    });
-  });
-
   el.querySelectorAll("[data-tag-filter]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      await flushNoteAutoSave();
       const clicked = btn.dataset.tagFilter;
       state.notesTag = state.notesTag.toLowerCase() === clicked.toLowerCase() ? "" : clicked;
       state.noteDraft = null;
@@ -2446,30 +2683,68 @@ async function renderNotes() {
     });
   });
 
-  el.querySelector("#notes-sync-btn").addEventListener("click", async () => {
+  el.querySelector("#notes-sync-btn")?.addEventListener("click", async () => {
     if (!state.settings?.notes_folder) {
       toast("Pick a local notes folder in Settings first.", "info");
       switchView("settings");
       return;
     }
+    await flushNoteAutoSave();
     const res = await api("/api/notes/sync", { method: "POST" });
     toast(`Synced folder: +${res.imported} imported, ${res.updated} updated`, "success");
     await renderNotes();
   });
 
-  el.querySelector("#notes-new-btn").addEventListener("click", () => {
+  el.querySelector("#notes-new-btn").addEventListener("click", async () => {
+    await flushNoteAutoSave();
     state.activeNoteId = -1;
     state.noteDraft = null;
-    state.noteEditorMode = "split";
-    renderNotes();
+    state.noteEditorMode = "write";
+    state.notePanelDetails = false;
+    state.notePanelAi = false;
+    await renderNotes();
+    document.getElementById("note-edit-title")?.focus();
   });
 
   el.querySelectorAll("[data-select-note]").forEach((item) => {
-    item.addEventListener("click", () => {
-      state.activeNoteId = Number(item.dataset.selectNote);
+    item.addEventListener("click", async () => {
+      const nextId = Number(item.dataset.selectNote);
+      if (nextId === Number(state.activeNoteId)) return;
+      await flushNoteAutoSave();
+      state.activeNoteId = nextId;
       state.noteDraft = null;
+      state.noteEditorMode = "write";
+      state.notePanelAi = false;
+      await renderNotes();
+    });
+  });
+
+  el.querySelectorAll("[data-open-note-details]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.notePanelDetails = true;
       renderNotes();
     });
+  });
+
+  el.querySelector("#note-preview-toggle")?.addEventListener("click", async () => {
+    await flushNoteAutoSave();
+    state.noteEditorMode = editorMode === "write" ? "preview" : "write";
+    await renderNotes();
+  });
+
+  el.querySelector("#note-format-toggle")?.addEventListener("click", () => {
+    state.notePanelFormat = !state.notePanelFormat;
+    renderNotes();
+  });
+
+  el.querySelector("#note-details-toggle")?.addEventListener("click", () => {
+    state.notePanelDetails = !state.notePanelDetails;
+    renderNotes();
+  });
+
+  el.querySelector("#note-organize-toggle")?.addEventListener("click", () => {
+    state.notePanelAi = !state.notePanelAi;
+    renderNotes();
   });
 
   const titleEl = el.querySelector("#note-edit-title");
@@ -2478,17 +2753,23 @@ async function renderNotes() {
   const summaryEl = el.querySelector("#note-edit-summary");
   const contentEl = el.querySelector("#note-edit-content");
   const previewEl = el.querySelector("#note-md-preview");
-  const saveBtnEl = el.querySelector("#note-save-btn");
+  const wordCountEl = el.querySelector("#note-word-count");
 
   const markDirty = () => {
     draft.dirty = true;
-    if (saveBtnEl) saveBtnEl.textContent = "● Save";
+    scheduleNoteAutoSave();
   };
 
   if (titleEl) {
     titleEl.addEventListener("input", () => {
       draft.title = titleEl.value;
       markDirty();
+    });
+    titleEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        contentEl?.focus();
+      }
     });
   }
   if (folderEl) {
@@ -2515,8 +2796,8 @@ async function renderNotes() {
     previewEl.querySelectorAll("[data-md-chk-idx]").forEach((cb) => {
       cb.addEventListener("change", async () => {
         const idx = Number(cb.dataset.mdChkIdx);
-        if (!isNew && !draft.dirty) {
-          const res = await api(`/api/notes/${active.id}/checklist-toggle`, {
+        if (draft.id > 0 && !draft.dirty) {
+          const res = await api(`/api/notes/${draft.id}/checklist-toggle`, {
             method: "POST",
             body: { item_index: idx, done: cb.checked },
           });
@@ -2525,9 +2806,7 @@ async function renderNotes() {
           await renderNotes();
         } else {
           draft.content = toggleChecklistLineInText(draft.content, idx, cb.checked);
-          draft.dirty = true;
-          if (contentEl) contentEl.value = draft.content;
-          if (saveBtnEl) saveBtnEl.textContent = "● Save";
+          markDirty();
           previewEl.innerHTML = renderMarkdown(draft.content);
           bindPreviewCheckboxes();
         }
@@ -2536,50 +2815,61 @@ async function renderNotes() {
   };
   bindPreviewCheckboxes();
 
+  if (previewEl) {
+    previewEl.addEventListener("dblclick", (e) => {
+      if (e.target.closest("input, a, button, label")) return;
+      state.noteEditorMode = "write";
+      renderNotes();
+    });
+  }
+
   if (contentEl) {
+    autoResizeNoteTextarea(contentEl);
     contentEl.addEventListener("input", () => {
       draft.content = contentEl.value;
+      autoResizeNoteTextarea(contentEl);
+      if (wordCountEl) {
+        const wc = draft.content.trim() ? draft.content.trim().split(/\s+/).length : 0;
+        wordCountEl.textContent = `${wc} words`;
+      }
       markDirty();
-      if (previewEl) {
-        previewEl.innerHTML = renderMarkdown(draft.content);
-        bindPreviewCheckboxes();
+    });
+    contentEl.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const s = contentEl.selectionStart ?? 0;
+        const end = contentEl.selectionEnd ?? 0;
+        contentEl.value = `${contentEl.value.slice(0, s)}  ${contentEl.value.slice(end)}`;
+        contentEl.setSelectionRange(s + 2, s + 2);
+        contentEl.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
   }
 
-  // Formatting toolbar buttons
   el.querySelectorAll("[data-md-tool]").forEach((btn) => {
     btn.addEventListener("click", () => applyMdToolbarAction(contentEl, btn.dataset.mdTool));
   });
 
-  // Template insertion buttons
   el.querySelectorAll("[data-note-tpl]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tpl = NOTE_TEMPLATES[btn.dataset.noteTpl];
-      if (!tpl || !contentEl) return;
-      if (!draft.folder.trim() && folderEl) {
+      if (!tpl) return;
+      if (!draft.folder.trim()) {
         draft.folder = tpl.folder;
-        folderEl.value = tpl.folder;
+        if (folderEl) folderEl.value = tpl.folder;
       }
-      if (!draft.tags.trim() && tagsEl) {
+      if (!draft.tags.trim()) {
         draft.tags = tpl.tags;
-        tagsEl.value = tpl.tags;
+        if (tagsEl) tagsEl.value = tpl.tags;
       }
-      if (!contentEl.value.trim()) {
-        contentEl.value = tpl.content;
-      } else {
-        contentEl.value = `${contentEl.value.trimEnd()}\n\n${tpl.content}`;
+      const nextBody = !draft.content.trim() ? tpl.content : `${draft.content.trimEnd()}\n\n${tpl.content}`;
+      draft.content = nextBody;
+      if (contentEl) {
+        contentEl.value = nextBody;
+        autoResizeNoteTextarea(contentEl);
       }
-      contentEl.dispatchEvent(new Event("input", { bubbles: true }));
+      markDirty();
       toast(`Applied ${tpl.folder} template`, "info");
-    });
-  });
-
-  // Read / Split / Edit switcher (preserves unsaved draft)
-  el.querySelectorAll("[data-editor-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.noteEditorMode = btn.dataset.editorMode;
-      renderNotes();
     });
   });
 
@@ -2590,7 +2880,6 @@ async function renderNotes() {
     });
   }
 
-  // AI Organize button (both existing notes & new note drafts)
   const orgBtn = el.querySelector("#note-organize-btn");
   if (orgBtn) {
     orgBtn.addEventListener("click", async () => {
@@ -2601,10 +2890,12 @@ async function renderNotes() {
         return;
       }
       orgBtn.disabled = true;
-      orgBtn.textContent = "✨ Organizing…";
+      orgBtn.textContent = "Organizing…";
       try {
-        if (!isNew) {
-          const res = await api(`/api/notes/${active.id}/organize`, {
+        await flushNoteAutoSave();
+        const curId = state.noteDraft?.id ?? draft.id;
+        if (curId > 0) {
+          const res = await api(`/api/notes/${curId}/organize`, {
             method: "POST",
             body: {
               style: state.noteOrganizeStyle,
@@ -2616,10 +2907,11 @@ async function renderNotes() {
             },
           });
           state.noteDraft = null;
-          state.noteEditorMode = "read";
+          state.noteEditorMode = "preview";
+          state.notePanelAi = false;
           toast(
             res.ai_used
-              ? `✨ Organized note in ${res.item.folder || "Notes"}`
+              ? `Organized note in ${res.item.folder || "Notes"}`
               : "Structured locally (add Groq key for AI rewriting)",
             res.ai_used ? "success" : "info"
           );
@@ -2641,10 +2933,9 @@ async function renderNotes() {
           draft.tags = (org.tags || []).join(", ");
           draft.content = org.content || draft.content;
           draft.dirty = true;
+          await flushNoteAutoSave();
           toast(
-            org.ai_used
-              ? "✨ Draft organized! Review and click Save Note."
-              : "Structured locally! Review and click Save Note.",
+            org.ai_used ? "Draft organized" : "Structured locally",
             org.ai_used ? "success" : "info"
           );
           await renderNotes();
@@ -2654,78 +2945,51 @@ async function renderNotes() {
       } finally {
         if (document.body.contains(orgBtn)) {
           orgBtn.disabled = false;
-          orgBtn.textContent = "✨ Organize with AI";
+          orgBtn.textContent = "Organize with AI";
         }
       }
     });
   }
 
-  if (!isNew) {
-    const chkForm = el.querySelector("#note-add-chk-form");
-    if (chkForm) {
-      chkForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const text = el.querySelector("#note-add-chk-input").value.trim();
-        if (!text) return;
-        await api(`/api/notes/${active.id}/append`, {
-          method: "POST",
-          body: { checklist_items: [text] },
-        });
-        state.noteDraft = null;
-        await renderNotes();
-      });
-    }
-
-    el.querySelector("#note-save-btn").addEventListener("click", async () => {
-      await api(`/api/notes/${active.id}`, {
-        method: "PATCH",
-        body: {
-          title: draft.title,
-          folder: draft.folder,
-          summary: draft.summary,
-          tags: draft.tags,
-          content: draft.content,
-        },
-      });
-      state.noteDraft = null;
-      toast("Note saved", "success");
-      await renderNotes();
-    });
-
-    el.querySelector("#note-pin-btn").addEventListener("click", async () => {
-      await api(`/api/notes/${active.id}`, { method: "PATCH", body: { pinned: !active.pinned } });
-      state.noteDraft = null;
-      await renderNotes();
-    });
-
-    el.querySelector("#note-del-btn").addEventListener("click", async () => {
-      await api(`/api/notes/${active.id}`, { method: "DELETE" });
-      state.activeNoteId = null;
-      state.noteDraft = null;
-      toast("Note deleted", "info");
-      await renderNotes();
-    });
-  } else {
-    el.querySelector("#note-create-btn").addEventListener("click", async () => {
-      const saveToFolder = Boolean(el.querySelector("#note-save-folder")?.checked);
-      const res = await api("/api/notes", {
+  const chkForm = el.querySelector("#note-add-chk-form");
+  if (chkForm) {
+    chkForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (draft.id <= 0) return;
+      const text = el.querySelector("#note-add-chk-input").value.trim();
+      if (!text) return;
+      await api(`/api/notes/${draft.id}/append`, {
         method: "POST",
-        body: {
-          title: draft.title.trim(),
-          folder: draft.folder.trim(),
-          summary: draft.summary.trim(),
-          tags: draft.tags.trim(),
-          content: draft.content,
-          save_to_folder: saveToFolder,
-        },
+        body: { checklist_items: [text] },
       });
       state.noteDraft = null;
-      state.activeNoteId = res.item.id;
-      state.noteEditorMode = "read";
-      toast("Note created", "success");
       await renderNotes();
     });
   }
+
+  el.querySelector("#note-pin-btn")?.addEventListener("click", async () => {
+    await flushNoteAutoSave();
+    const curId = state.noteDraft?.id ?? draft.id;
+    if (curId <= 0) return;
+    const curObj = state.notes.find((n) => Number(n.id) === Number(curId));
+    await api(`/api/notes/${curId}`, { method: "PATCH", body: { pinned: !curObj?.pinned } });
+    state.noteDraft = null;
+    await renderNotes();
+  });
+
+  el.querySelector("#note-del-btn")?.addEventListener("click", async () => {
+    if (state.noteSaveTimer) {
+      clearTimeout(state.noteSaveTimer);
+      state.noteSaveTimer = null;
+    }
+    const curId = state.noteDraft?.id ?? draft.id;
+    if (curId <= 0) return;
+    await api(`/api/notes/${curId}`, { method: "DELETE" });
+    state.activeNoteId = null;
+    state.noteDraft = null;
+    toast("Note deleted", "info");
+    await renderNotes();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2867,13 +3131,13 @@ function updateTimerDomInPlace() {
   if (clockEl) clockEl.textContent = clockStr;
   if (phaseEl) {
     if (!live.active) {
-      phaseEl.textContent = live.mode === "countdown" ? "Ready · Focus Countdown" : "Ready · Open Stopwatch";
+      phaseEl.textContent = live.mode === "countdown" ? "Ready · Focus Countdown" : "Ready · Stopwatch";
     } else if (live.paused) {
       phaseEl.textContent = live.phase === "break" ? "Break Paused" : "Paused";
     } else if (live.phase === "break") {
-      phaseEl.textContent = "☕ Break Time";
+      phaseEl.textContent = "Break Time";
     } else {
-      phaseEl.textContent = live.mode === "stopwatch" ? "⏱️ Stopwatch Running" : "🎯 Deep Focus";
+      phaseEl.textContent = live.mode === "stopwatch" ? "Stopwatch Running" : "Deep Focus";
     }
   }
   if (ringEl) {
@@ -2892,16 +3156,16 @@ function updateTimerDomInPlace() {
     : "";
   const timerTodayVal = document.getElementById("timer-today-focus-val");
   if (timerTodayVal) {
-    timerTodayVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span style="font-size:13px;color:var(--muted)">(${state.studyTodaySessionsCount || 0} saved)</span>${liveBadge}`;
+    timerTodayVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${state.studyTodaySessionsCount || 0} saved)</span>${liveBadge}`;
   }
   const hubStudyVal = document.getElementById("hub-study-today-val");
   if (hubStudyVal) {
     const wkHrs = state.dashboard?.study?.week_hours || 0;
-    hubStudyVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span style="font-size:13px;color:var(--muted)">(${wkHrs}h / 7d)</span>${liveBadge}`;
+    hubStudyVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${wkHrs}h / 7d)</span>${liveBadge}`;
   }
   const tasksStudyVal = document.getElementById("tasks-study-today-val");
   if (tasksStudyVal) {
-    tasksStudyVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span style="font-size:13px;color:var(--muted)">(${state.studyTodaySessionsCount || 0} sessions)</span>${liveBadge}`;
+    tasksStudyVal.innerHTML = `${esc(formatDurationHuman(totalTodayLive))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${state.studyTodaySessionsCount || 0} sessions)</span>${liveBadge}`;
   }
 
   if (
@@ -2926,11 +3190,11 @@ function updateTimerDomInPlace() {
         updateTimerDomInPlace();
         if (res.logged_session) {
           const msg = res.state.active
-            ? `🎉 Logged ${res.logged_session.duration_minutes}m (${res.logged_session.subject})! Break started.`
-            : `🎉 Logged ${res.logged_session.duration_minutes}m (${res.logged_session.subject})!`;
+            ? `Logged ${res.logged_session.duration_minutes}m (${res.logged_session.subject}). Break started.`
+            : `Logged ${res.logged_session.duration_minutes}m (${res.logged_session.subject}).`;
           toast(msg, "success");
         } else {
-          toast("☕ Break finished! Ready for your next focus block.", "info");
+          toast("Break finished — ready for your next focus block.", "info");
         }
         await renderCurrentView();
       })
@@ -2999,12 +3263,12 @@ async function renderTimer() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">⏱️ Focus &amp; Study Timer</h1>
-        <p class="view-sub">Pomodoro / custom countdown &amp; open stopwatch linked to your tasks, notes &amp; voice agent</p>
+        <h1 class="view-title">Focus Timer</h1>
+        <p class="view-sub">Countdown or open stopwatch linked to your tasks and notes</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button id="timer-voice-hint" type="button" class="btn btn-ghost btn-sm" title="Try speaking commands">
-          🎙️ Voice: "Start 25m focus on Coding"
+          Voice tips
         </button>
       </div>
     </div>
@@ -3012,19 +3276,19 @@ async function renderTimer() {
     <div class="stat-strip">
       <div class="stat-card">
         <span class="stat-label">Today's Focus</span>
-        <span id="timer-today-focus-val" class="stat-value" style="color:var(--accent-hover)">${esc(formatDurationHuman(stats.today_seconds || 0))} <span style="font-size:13px;color:var(--muted)">(${stats.today_sessions_count || 0} sessions)</span></span>
+        <span id="timer-today-focus-val" class="stat-value text-accent">${esc(formatDurationHuman(stats.today_seconds || 0))} <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${stats.today_sessions_count || 0} sessions)</span></span>
       </div>
       <div class="stat-card">
         <span class="stat-label">Last 7 Days</span>
-        <span class="stat-value" style="color:var(--gym)">${stats.week_hours || 0}h <span style="font-size:13px;color:var(--muted)">(${esc(formatDurationHuman(stats.week_seconds || 0))})</span></span>
+        <span class="stat-value text-gym">${stats.week_hours || 0}h <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${esc(formatDurationHuman(stats.week_seconds || 0))})</span></span>
       </div>
       <div class="stat-card">
         <span class="stat-label">Study Streak</span>
-        <span class="stat-value" style="color:var(--art)">${stats.streak_days || 0}d</span>
+        <span class="stat-value text-art">${stats.streak_days || 0}d</span>
       </div>
       <div class="stat-card">
         <span class="stat-label">All-Time Logged</span>
-        <span class="stat-value">${stats.total_hours || 0}h <span style="font-size:13px;color:var(--muted)">(${stats.total_sessions || 0} total)</span></span>
+        <span class="stat-value">${stats.total_hours || 0}h <span class="text-muted" style="font-size:12.5px;font-weight:500;">(${stats.total_sessions || 0} total)</span></span>
       </div>
     </div>
 
@@ -3039,18 +3303,18 @@ async function renderTimer() {
           !t.active
             ? `
               <div class="editor-mode-tabs" style="align-self:center;">
-                <button type="button" class="mode-tab ${draft.mode === "countdown" ? "active" : ""}" data-timer-mode="countdown">⏳ Countdown / Pomodoro</button>
-                <button type="button" class="mode-tab ${draft.mode === "stopwatch" ? "active" : ""}" data-timer-mode="stopwatch">⏱️ Open Stopwatch</button>
+                <button type="button" class="mode-tab ${draft.mode === "countdown" ? "active" : ""}" data-timer-mode="countdown">Countdown</button>
+                <button type="button" class="mode-tab ${draft.mode === "stopwatch" ? "active" : ""}" data-timer-mode="stopwatch">Stopwatch</button>
               </div>
               ${
                 draft.mode === "countdown"
                   ? `
                     <div class="timer-presets">
-                      <button type="button" class="mode-pill ${draft.focusMins === 25 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="25" data-preset-break="5">🍅 25 / 5</button>
-                      <button type="button" class="mode-pill ${draft.focusMins === 30 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="30" data-preset-break="5">⏰ 30 / 5</button>
-                      <button type="button" class="mode-pill ${draft.focusMins === 50 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="50" data-preset-break="10">⚡ 50 / 10</button>
-                      <button type="button" class="mode-pill ${draft.focusMins === 60 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="60" data-preset-break="10">🎯 60 / 10</button>
-                      <button type="button" class="mode-pill ${draft.focusMins === 90 && draft.breakMins === 15 ? "active" : ""}" data-preset-focus="90" data-preset-break="15">🧠 90 / 15</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 25 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="25" data-preset-break="5">25 / 5</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 30 && draft.breakMins === 5 ? "active" : ""}" data-preset-focus="30" data-preset-break="5">30 / 5</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 50 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="50" data-preset-break="10">50 / 10</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 60 && draft.breakMins === 10 ? "active" : ""}" data-preset-focus="60" data-preset-break="10">60 / 10</button>
+                      <button type="button" class="mode-pill ${draft.focusMins === 90 && draft.breakMins === 15 ? "active" : ""}" data-preset-focus="90" data-preset-break="15">90 / 15</button>
                     </div>
                     <div class="field-row" style="justify-content:center;">
                       <label style="font-size:12px;color:var(--muted);">Focus (min)
@@ -3060,7 +3324,7 @@ async function renderTimer() {
                         <input id="timer-custom-break" class="input" type="number" min="0" max="90" value="${esc(draft.breakMins)}" style="width:72px;margin-left:4px;padding:5px 8px;" />
                       </label>
                     </div>`
-                  : `<div style="text-align:center;font-size:12.5px;color:var(--muted);">Open-ended study block — counts up until you click Finish &amp; Save.</div>`
+                  : `<div style="text-align:center;font-size:12.5px;color:var(--muted);">Open-ended study block — counts up until you finish &amp; save.</div>`
               }
             `
             : ""
@@ -3073,24 +3337,24 @@ async function renderTimer() {
           </svg>
           <div class="timer-ring-center">
             <div id="timer-clock-text" class="timer-clock-text">${esc(formatClock(live.displaySeconds))}</div>
-            <div id="timer-phase-badge" class="timer-phase-badge">${t.active ? (t.paused ? "Paused" : t.phase === "break" ? "☕ Break Time" : "🎯 Deep Focus") : "Ready"}</div>
+            <div id="timer-phase-badge" class="timer-phase-badge">${t.active ? (t.paused ? "Paused" : t.phase === "break" ? "Break Time" : "Deep Focus") : "Ready"}</div>
           </div>
         </div>
 
         <div class="timer-controls-row">
           ${
             !t.active
-              ? `<button id="timer-start-btn" type="button" class="btn btn-primary" style="min-width:160px;">▶ Start ${draft.mode === "stopwatch" ? "Stopwatch" : "Focus"}</button>`
+              ? `<button id="timer-start-btn" type="button" class="btn btn-primary" style="min-width:160px;">Start ${draft.mode === "stopwatch" ? "Stopwatch" : "Focus"}</button>`
               : `
                 ${
                   t.paused
-                    ? `<button id="timer-resume-btn" type="button" class="btn btn-primary">▶ Resume</button>`
-                    : `<button id="timer-pause-btn" type="button" class="btn btn-art">⏸ Pause</button>`
+                    ? `<button id="timer-resume-btn" type="button" class="btn btn-primary">Resume</button>`
+                    : `<button id="timer-pause-btn" type="button" class="btn btn-art">Pause</button>`
                 }
                 ${
                   t.phase === "focus"
-                    ? `<button id="timer-stop-btn" type="button" class="btn btn-gym">✓ Finish &amp; Save to Today</button>`
-                    : `<button id="timer-skip-break-btn" type="button" class="btn btn-primary">⏭ Skip Break</button>`
+                    ? `<button id="timer-stop-btn" type="button" class="btn btn-gym">Finish &amp; Save</button>`
+                    : `<button id="timer-skip-break-btn" type="button" class="btn btn-primary">Skip Break</button>`
                 }
                 <button id="timer-reset-btn" type="button" class="btn btn-danger btn-sm">Discard</button>
               `
@@ -3103,29 +3367,29 @@ async function renderTimer() {
               <div class="timer-active-context">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                   <div style="font-size:12.5px;">
-                    ${t.task_title ? `<strong>🎯 Focusing:</strong> ${esc(t.task_title)}` : ""}
+                    ${t.task_title ? `<strong>Focusing:</strong> ${esc(t.task_title)}` : ""}
                     ${t.task_title ? " · " : ""}
                     ${
                       t.note_id
-                        ? `<span style="color:var(--accent-hover);">📝 ${esc(t.note_title)}</span>`
-                        : `<span style="color:var(--muted);">📝 Auto-creates &amp; links task note on first save</span>`
+                        ? `<span class="text-accent">Note: ${esc(t.note_title)}</span>`
+                        : `<span class="text-muted">Auto-creates &amp; links task note on first save</span>`
                     }
                   </div>
                   ${
                     t.note_id
-                      ? `<button id="timer-ctx-open-note" type="button" class="btn btn-xs btn-ghost">Open Note ↗</button>`
+                      ? `<button id="timer-ctx-open-note" type="button" class="btn btn-xs btn-ghost">Open Note</button>`
                       : ""
                   }
                 </div>
                 <div style="font-size:11.5px;color:var(--muted);">
-                  🎙️ <code>Ctrl+Shift+Space</code> voice notes automatically save into this active task's note
+                  <code>Ctrl+Shift+Space</code> voice notes automatically save into this active task's note
                 </div>
                 <form id="timer-quick-note-form" class="inline-form" style="margin:0;">
                   <input id="timer-quick-note-input" class="input grow" type="text" placeholder="Save note or research follow-up to this active task…" required />
                   <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;">
                     <input id="timer-quick-note-chk" type="checkbox" /> Research item
                   </label>
-                  <button type="submit" class="btn btn-xs btn-primary">Save to Note</button>
+                  <button type="submit" class="btn btn-xs btn-primary">Save Note</button>
                 </form>
               </div>
             `
@@ -3151,14 +3415,14 @@ async function renderTimer() {
         </div>
 
         <div class="field-group" style="margin-bottom:0;">
-          <label class="field-label">Link Active Task &amp; Note (Optional)</label>
+          <label class="field-label">Link Task &amp; Note (Optional)</label>
           <div class="field-row" style="margin-bottom:6px;">
             <select id="timer-task-select">
               <option value="">No linked task</option>
               ${openTasks
                 .map(
                   (tk) =>
-                    `<option value="${tk.id}" ${String(tk.id) === String(draft.taskId) ? "selected" : ""}>✅ ${esc(tk.title)}</option>`
+                    `<option value="${tk.id}" ${String(tk.id) === String(draft.taskId) ? "selected" : ""}>${esc(tk.title)}</option>`
                 )
                 .join("")}
             </select>
@@ -3169,7 +3433,7 @@ async function renderTimer() {
               ${notes
                 .map(
                   (nt) =>
-                    `<option value="${nt.id}" ${String(nt.id) === String(draft.noteId) ? "selected" : ""}>📝 ${esc(nt.title)}${nt.folder ? ` (${esc(nt.folder)})` : ""}</option>`
+                    `<option value="${nt.id}" ${String(nt.id) === String(draft.noteId) ? "selected" : ""}>${esc(nt.title)}${nt.folder ? ` (${esc(nt.folder)})` : ""}</option>`
                 )
                 .join("")}
             </select>
@@ -3182,16 +3446,16 @@ async function renderTimer() {
         </div>
 
         <div class="field-group" style="margin-bottom:0;">
-          <label class="field-label">Session Reflection / Quick Notes</label>
+          <label class="field-label">Session Notes</label>
           <textarea id="timer-notes-input" rows="2" style="min-height:60px;" placeholder="Key takeaways, stopping point, or follow-ups…">${esc(draft.notes)}</textarea>
         </div>
       </div>
 
       <!-- Right: 7-Day Activity, Subject Breakdown, Manual Logger & Session History -->
-      <div style="display:flex;flex-direction:column;gap:16px;">
+      <div style="display:flex;flex-direction:column;gap:14px;">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">📊 Last 7 Days &amp; Subjects</h2>
+            <h2 class="card-title">Last 7 Days &amp; Subjects</h2>
             <span class="badge badge-accent">${stats.week_hours || 0}h this week</span>
           </div>
           <div class="timer-week-bars">
@@ -3226,7 +3490,7 @@ async function renderTimer() {
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">📖 Log Past Session &amp; History</h2>
+            <h2 class="card-title">Session History</h2>
             <span class="badge">${sessions.length} recent</span>
           </div>
           <form id="study-manual-form" class="inline-form">
@@ -3241,19 +3505,19 @@ async function renderTimer() {
               sessions.length
                 ? sessions
                     .map((s) => {
-                      const modeIcon = s.mode === "stopwatch" ? "⏱️" : s.mode === "countdown" ? "⏳" : "📝";
+                      const modeLbl = s.mode === "stopwatch" ? "Stopwatch" : s.mode === "countdown" ? "Timer" : "Manual";
                       return `
                         <div class="list-row">
                           <div class="row-main">
                             <div class="row-title">
                               <span class="badge badge-accent">${esc(s.subject)}</span>
                               ${s.topic ? `<span>${esc(s.topic)}</span>` : ""}
-                              <strong style="color:var(--gym)">${esc(formatDurationHuman(s.duration_seconds))}</strong>
+                              <strong class="text-gym">${esc(formatDurationHuman(s.duration_seconds))}</strong>
                             </div>
                             <div class="row-meta">
-                              <span>${modeIcon} ${esc(s.date)}</span>
-                              ${s.task_title ? `<button type="button" class="tag-chip" data-session-task="${s.task_id}">✅ ${esc(s.task_title)}</button>` : ""}
-                              ${s.note_title ? `<button type="button" class="tag-chip" data-session-note="${s.note_id}">📝 ${esc(s.note_title)}</button>` : ""}
+                              <span>${modeLbl} · ${esc(s.date)}</span>
+                              ${s.task_title ? `<button type="button" class="tag-chip" data-session-task="${s.task_id}">Task: ${esc(s.task_title)}</button>` : ""}
+                              ${s.note_title ? `<button type="button" class="tag-chip" data-session-note="${s.note_id}">Note: ${esc(s.note_title)}</button>` : ""}
                               ${s.notes ? `<span>${esc(s.notes)}</span>` : ""}
                             </div>
                           </div>
@@ -3261,7 +3525,7 @@ async function renderTimer() {
                         </div>`;
                     })
                     .join("")
-                : '<div class="empty-state">No study sessions recorded yet. Start a timer or log past study time above!</div>'
+                : '<div class="empty-state">No study sessions recorded yet. Start a timer or log past study time above.</div>'
             }
           </div>
         </div>
@@ -3272,7 +3536,7 @@ async function renderTimer() {
   updateTimerDomInPlace();
 
   el.querySelector("#timer-voice-hint")?.addEventListener("click", () => {
-    toast("Tap 🎙️ Speak and say e.g. 'Start a 25 minute coding timer' or 'I studied 1 hour today'", "info");
+    toast("Press Speak and say e.g. 'Start a 60 minute timer' or 'I studied 1 hour today'", "info");
   });
 
   // Idle mode & preset controls
@@ -3392,7 +3656,10 @@ async function renderTimer() {
     state.notesQuery = "";
     state.noteDraft = null;
     state.activeNoteId = Number(state.timerDraft.noteId);
-    state.noteEditorMode = "read";
+    state.noteEditorMode = "write";
+    state.notePanelDetails = false;
+    state.notePanelFormat = false;
+    state.notePanelAi = false;
     switchView("notes");
   });
 
@@ -3404,7 +3671,10 @@ async function renderTimer() {
     state.notesQuery = "";
     state.noteDraft = null;
     state.activeNoteId = Number(nid);
-    state.noteEditorMode = "read";
+    state.noteEditorMode = "write";
+    state.notePanelDetails = false;
+    state.notePanelFormat = false;
+    state.notePanelAi = false;
     switchView("notes");
   });
 
@@ -3419,7 +3689,7 @@ async function renderTimer() {
       body: { text: txt, as_checklist: Boolean(chk?.checked) },
     });
     if (res?.state) setTimerState(res.state);
-    toast(`📝 Saved to ${res?.note?.title || "task note"}!`, "success");
+    toast(`Saved to ${res?.note?.title || "task note"}`, "success");
     await renderTimer();
   });
 
@@ -3455,7 +3725,7 @@ async function renderTimer() {
     const prevMsg = res.logged_session
       ? ` Auto-saved prior ${res.logged_session.duration_minutes}m (${res.logged_session.subject}).`
       : "";
-    toast(`Focus timer started!${prevMsg}`, "success");
+    toast(`Focus timer started${prevMsg}`, "success");
     await renderTimer();
   });
 
@@ -3487,7 +3757,7 @@ async function renderTimer() {
     }
     state.timerDraft.notes = "";
     if (res.logged_session) {
-      toast(`Saved ${formatDurationHuman(res.logged_session.duration_seconds)} of ${res.logged_session.subject}!`, "success");
+      toast(`Saved ${formatDurationHuman(res.logged_session.duration_seconds)} of ${res.logged_session.subject}`, "success");
     } else {
       toast("Timer stopped (under 1s — not saved)", "info");
     }
@@ -3541,7 +3811,10 @@ async function renderTimer() {
       state.notesQuery = "";
       state.noteDraft = null;
       state.activeNoteId = Number(btn.dataset.sessionNote);
-      state.noteEditorMode = "read";
+      state.noteEditorMode = "write";
+      state.notePanelDetails = false;
+      state.notePanelFormat = false;
+      state.notePanelAi = false;
       switchView("notes");
     });
   });
@@ -3560,11 +3833,11 @@ async function renderTimer() {
 // ---------------------------------------------------------------------------
 
 const WATCHLIST_TYPE_ICONS = {
-  playlist: "📺 Playlist",
-  video: "🎬 Video",
-  course: "🎓 Course",
-  podcast: "🎧 Podcast",
-  article: "📄 Article",
+  playlist: "Playlist",
+  video: "Video",
+  course: "Course",
+  podcast: "Podcast",
+  article: "Article",
 };
 
 function nextWatchStatus(status) {
@@ -3574,9 +3847,9 @@ function nextWatchStatus(status) {
 }
 
 function watchStatusBadge(status) {
-  if (status === "watching") return '<span class="badge badge-accent">👀 Watching</span>';
-  if (status === "watched") return '<span class="badge badge-gym">✓ Watched</span>';
-  return '<span class="badge">📌 To Watch</span>';
+  if (status === "watching") return '<span class="badge badge-accent">Watching</span>';
+  if (status === "watched") return '<span class="badge badge-gym">Watched</span>';
+  return '<span class="badge">To Watch</span>';
 }
 
 async function openExternalUrl(url) {
@@ -3612,34 +3885,34 @@ async function renderWatchlist() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">📺 Watchlist &amp; Playlists</h1>
-        <p class="view-sub">Save YouTube playlists, courses, talks, and articles — track episodes &amp; jump straight to Notes or Focus Timer</p>
+        <h1 class="view-title">Watchlist</h1>
+        <p class="view-sub">Save YouTube playlists, courses, talks, and articles — track progress or open notes</p>
       </div>
     </div>
 
     <div class="card" style="margin-bottom:16px;">
       <div class="card-header">
-        <h2 class="card-title">+ Save Playlist or Link</h2>
+        <h2 class="card-title">Save Playlist or Link</h2>
         <span class="badge">Auto-fetches titles</span>
       </div>
       <form id="watchlist-add-form" style="display:flex;flex-direction:column;gap:8px;">
         <div class="field-row" style="flex-wrap:wrap;">
           <input id="wl-url-input" class="input" type="url" placeholder="Paste URL (e.g. https://www.youtube.com/playlist?list=...)" style="flex:2;min-width:240px;" />
-          <button id="wl-fetch-btn" type="button" class="btn btn-ghost btn-sm">✨ Auto-Fill</button>
+          <button id="wl-fetch-btn" type="button" class="btn btn-ghost btn-sm">Auto-Fill</button>
           <input id="wl-title-input" class="input" type="text" placeholder="Title (auto-filled from link if left blank)" style="flex:2;min-width:220px;" />
         </div>
         <div class="field-row" style="flex-wrap:wrap;">
           <select id="wl-type-select" style="width:140px;">
-            <option value="playlist">📺 Playlist</option>
-            <option value="course">🎓 Course</option>
-            <option value="video">🎬 Video</option>
-            <option value="podcast">🎧 Podcast</option>
-            <option value="article">📄 Article</option>
+            <option value="playlist">Playlist</option>
+            <option value="course">Course</option>
+            <option value="video">Video</option>
+            <option value="podcast">Podcast</option>
+            <option value="article">Article</option>
           </select>
           <input id="wl-category-input" class="input" type="text" placeholder="Category (AI, Coding, Art…)" style="width:160px;" />
           <input id="wl-total-input" class="input" type="number" min="0" placeholder="Episodes (opt)" style="width:130px;" />
           <input id="wl-tags-input" class="input" type="text" placeholder="Tags (comma-separated)" style="flex:1;min-width:150px;" />
-          <button type="submit" class="btn btn-primary">+ Add to Watchlist</button>
+          <button type="submit" class="btn btn-primary">+ Add</button>
         </div>
       </form>
     </div>
@@ -3648,9 +3921,9 @@ async function renderWatchlist() {
       <div class="tab-bar" style="margin-bottom:0;">
         ${[
           ["all", "All"],
-          ["watching", "👀 Watching"],
-          ["to_watch", "📌 To Watch"],
-          ["watched", "✓ Watched"],
+          ["watching", "Watching"],
+          ["to_watch", "To Watch"],
+          ["watched", "Watched"],
         ]
           .map(
             ([val, lbl]) =>
@@ -3725,18 +3998,18 @@ async function renderWatchlist() {
                     <div class="watch-actions">
                       ${
                         w.url
-                          ? `<button type="button" class="btn btn-xs btn-primary" data-open-url="${esc(w.url)}">↗ Open</button>`
+                          ? `<button type="button" class="btn btn-xs btn-primary" data-open-url="${esc(w.url)}">Open</button>`
                           : ""
                       }
-                      <button type="button" class="btn btn-xs btn-ghost" data-wl-timer="${w.id}" title="Start study timer for this">⏱️ Study</button>
-                      <button type="button" class="btn btn-xs btn-ghost" data-wl-note="${w.id}" title="Open or create structured lecture note">${w.note_id ? "📝 Open Note" : "📝 + Note"}</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-wl-timer="${w.id}" title="Start study timer for this">Study</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-wl-note="${w.id}" title="Open or create structured note">${w.note_id ? "Open Note" : "+ Note"}</button>
                       <button type="button" class="btn btn-xs btn-ghost" data-wl-cycle="${w.id}" data-cur-st="${esc(w.status)}">Status</button>
                       <button type="button" class="btn btn-xs btn-danger" style="margin-left:auto;" data-wl-del="${w.id}">✕</button>
                     </div>
                   </div>`;
               })
               .join("")
-          : '<div class="card empty-state" style="grid-column:1 / -1;">No playlists or links saved yet. Paste any YouTube playlist, course, or article link above!</div>'
+          : '<div class="card empty-state" style="grid-column:1 / -1;">No playlists or links saved yet. Paste any YouTube playlist, course, or article link above.</div>'
       }
     </div>
   `;
@@ -3787,7 +4060,7 @@ async function renderWatchlist() {
     } finally {
       if (btn && document.body.contains(btn)) {
         btn.disabled = false;
-        btn.textContent = "✨ Auto-Fill";
+        btn.textContent = "Auto-Fill";
       }
     }
   };
@@ -3814,7 +4087,7 @@ async function renderWatchlist() {
         tags: el.querySelector("#wl-tags-input").value.trim(),
       },
     });
-    toast("Added to Watchlist!", "success");
+    toast("Added to Watchlist", "success");
     await renderWatchlist();
   });
 
@@ -3868,7 +4141,10 @@ async function renderWatchlist() {
       state.notesQuery = "";
       state.noteDraft = null;
       state.activeNoteId = res.note.id;
-      state.noteEditorMode = res.created ? "split" : "read";
+      state.noteEditorMode = "write";
+      state.notePanelDetails = false;
+      state.notePanelFormat = false;
+      state.notePanelAi = false;
       toast(res.created ? "Created linked study note" : "Opened linked note", "success");
       await switchView("notes");
     });
@@ -3969,23 +4245,23 @@ async function renderGym() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">🏋️ Gym Tracker</h1>
-        <p class="view-sub">Track the days you went and your exercises, sets, reps &amp; weights</p>
+        <h1 class="view-title">Gym</h1>
+        <p class="view-sub">Track workout days, exercises, sets, reps, and weights</p>
       </div>
       <button id="gym-today-btn" class="btn btn-gym ${cal.today_active ? "active" : ""}">
-        ${cal.today_active ? "✓ Went to Gym Today" : "🏋️ Mark Gym Today"}
+        ${cal.today_active ? "✓ Went to Gym Today" : "Mark Gym Today"}
       </button>
     </div>
 
     <div class="grid-sidebar">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">📅 Gym Days</h2>
+          <h2 class="card-title">Gym Days</h2>
         </div>
         ${buildCalendarHtml(cal, "gym")}
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:16px;">
+      <div style="display:flex;flex-direction:column;gap:14px;">
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">Log Exercise</h2>
@@ -4031,7 +4307,7 @@ async function renderGym() {
                         <strong>${esc(e.exercise)}</strong> · PR ${esc(pb)}
                       </button>
                       <button type="button" class="btn btn-xs btn-gym" data-gym-repeat='${esc(JSON.stringify(e))}' title="Log ${esc(lastTxt)} for today">
-                        ⚡ ${esc(lastTxt)}
+                        + ${esc(lastTxt)}
                       </button>
                     </div>`;
                   })
@@ -4167,138 +4443,209 @@ async function renderGym() {
 }
 
 // ---------------------------------------------------------------------------
-// View 5: Art Tracker (Drew Today + Ideas + WIPs/Finished + Ref Images)
+// View 5: Hobbies Tracker (Unified Art + Gaming + Custom Categories)
 // ---------------------------------------------------------------------------
 
-async function renderArt() {
-  const [cal, artData] = await Promise.all([
+async function renderHobbies() {
+  const params = new URLSearchParams();
+  if (state.hobbyCategory && state.hobbyCategory !== "all") {
+    params.set("category", state.hobbyCategory);
+  }
+  if (state.hobbyStatus && state.hobbyStatus !== "all") {
+    params.set("status", state.hobbyStatus);
+  }
+  const [hobbyData, cal] = await Promise.all([
+    api(`/api/hobbies?${params.toString()}`),
     api(`/api/activity-days?domain=art&month=${encodeURIComponent(state.artMonth)}`),
-    api("/api/art"),
   ]);
-  const items = artData.items || [];
-  const wips = items.filter((a) => a.status === "wip");
-  const ideas = items.filter((a) => a.status === "idea");
-  const finished = items.filter((a) => a.status === "finished");
 
-  const renderArtCard = (a) => `
-    <div class="list-row" style="flex-direction:column;align-items:stretch;gap:8px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div class="row-title" style="font-size:15px;">${esc(a.title)}</div>
-        <div class="row-actions">
-          ${
-            a.status === "idea"
-              ? `<button class="btn btn-xs btn-art" data-art-promote="${a.id}" data-next="wip">→ Start WIP</button>`
-              : a.status === "wip"
-              ? `<button class="btn btn-xs btn-gym" data-art-promote="${a.id}" data-next="finished">✓ Finish</button>`
-              : `<button class="btn btn-xs btn-ghost" data-art-promote="${a.id}" data-next="wip">Reopen WIP</button>`
-          }
-          <label class="btn btn-xs btn-ghost" style="cursor:pointer;">
-            📎 Ref Image
-            <input type="file" accept="image/*" class="hidden" data-art-upload="${a.id}" />
-          </label>
-          <button class="btn btn-xs btn-danger" data-del-art="${a.id}">✕</button>
-        </div>
-      </div>
+  state.hobbiesData = hobbyData;
+  const items = hobbyData.items || [];
+  const categories = hobbyData.categories || [];
+  const counts = hobbyData.counts || { all: 0, active: 0, idea: 0, on_hold: 0, completed: 0 };
 
-      <div style="display:flex;gap:8px;align-items:center;">
-        <input class="input grow" type="text" value="${esc(a.notes)}" placeholder="Notes / brushes / progress…" data-art-notes="${a.id}" />
-        <button class="btn btn-xs btn-primary" data-art-save="${a.id}">Save Note</button>
-      </div>
+  const datalistCats = Array.from(
+    new Set([
+      ...categories.map((c) => c.name),
+      "Art",
+      "Gaming",
+      "Reading",
+      "Music",
+      "Photography",
+    ])
+  );
+  const defaultAddCat = state.hobbyCategory && state.hobbyCategory !== "all" ? state.hobbyCategory : "";
 
-      ${
-        a.image_files && a.image_files.length
-          ? `<div class="art-thumbs">
-              ${a.image_files
-                .map(
-                  (fname) => `
-                <div class="thumb-wrap">
-                  <img src="/api/media/${encodeURIComponent(fname)}" alt="Art reference" data-open-img="/api/media/${encodeURIComponent(fname)}" />
-                  <button class="thumb-del" data-del-art-img="${a.id}" data-fname="${esc(fname)}" title="Remove image">✕</button>
-                </div>`
-                )
-                .join("")}
-            </div>`
-          : ""
-      }
-    </div>`;
+  const statusTabs = [
+    { key: "all", label: "All" },
+    { key: "active", label: "Active" },
+    { key: "idea", label: "Ideas / Backlog" },
+    { key: "on_hold", label: "On Hold" },
+    { key: "completed", label: "Done" },
+  ];
 
-  const el = document.getElementById("view-art");
-  el.innerHTML = `
-    <div class="view-header">
-      <div>
-        <h1 class="view-title">🎨 Art Tracker</h1>
-        <p class="view-sub">Track days you drew, drawing ideas, current WIPs &amp; reference images</p>
-      </div>
-      <button id="art-today-btn" class="btn btn-art ${cal.today_active ? "active" : ""}">
-        ${cal.today_active ? "✓ Drew Today" : "🎨 Mark Drew Today"}
-      </button>
-    </div>
+  const renderHobbyCard = (h) => {
+    const key = `${h.source}:${h.id}`;
+    const ratingSelectHtml =
+      h.source !== "art"
+        ? `<select data-hobby-rating="${esc(key)}" style="padding:4px 8px;font-size:12px;" title="Rating">
+            <option value="">— /10</option>
+            ${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+              .map((n) => `<option value="${n}" ${h.rating === n ? "selected" : ""}>${n}/10</option>`)
+              .join("")}
+          </select>`
+        : "";
+    const uploadBtnHtml =
+      h.source === "art"
+        ? `<label class="btn btn-xs btn-ghost" style="cursor:pointer;">
+            Ref Image
+            <input type="file" accept="image/*" class="hidden" data-art-upload="${h.id}" />
+          </label>`
+        : "";
 
-    <div class="grid-sidebar">
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">📅 Art Days</h2>
-        </div>
-        ${buildCalendarHtml(cal, "art")}
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:16px;">
-        <div class="card">
-          <div class="card-header"><h2 class="card-title">Add Piece or Idea</h2></div>
-          <form id="art-add-form" class="inline-form">
-            <input id="art-title" class="input grow" type="text" placeholder="Piece title or drawing idea…" required />
-            <select id="art-status">
-              <option value="idea">Idea to Draw</option>
-              <option value="wip">Current WIP</option>
-              <option value="finished">Finished</option>
+    return `
+      <div class="card hobby-row" style="padding:13px 15px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <span class="badge ${hobbyCategoryBadgeClass(h.category)}">${esc(h.category)}</span>
+            <strong style="font-size:14.5px;color:var(--text-strong);">${esc(h.title)}</strong>
+            ${h.meta ? `<span class="badge">${esc(h.meta)}</span>` : ""}
+          </div>
+          <div class="row-actions">
+            <select data-hobby-status="${esc(key)}" style="padding:4px 8px;font-size:12px;">
+              <option value="active" ${h.status === "active" ? "selected" : ""}>Active</option>
+              <option value="idea" ${h.status === "idea" ? "selected" : ""}>Idea / Backlog</option>
+              <option value="on_hold" ${h.status === "on_hold" ? "selected" : ""}>On Hold</option>
+              <option value="completed" ${h.status === "completed" ? "selected" : ""}>Done</option>
             </select>
-            <input id="art-notes" class="input grow" type="text" placeholder="Notes (optional)" />
-            <button type="submit" class="btn btn-primary">Add</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2 class="card-title">🖌️ Current WIPs <span class="badge badge-art">${wips.length}</span></h2>
-          </div>
-          <div class="item-list">
-            ${wips.length ? wips.map(renderArtCard).join("") : '<div class="empty-state">No active WIPs yet.</div>'}
+            ${ratingSelectHtml}
+            ${uploadBtnHtml}
+            <button type="button" class="btn btn-xs btn-danger" data-del-hobby="${esc(key)}" title="Delete">✕</button>
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-header">
-            <h2 class="card-title">💡 Ideas to Draw <span class="badge">${ideas.length}</span></h2>
-          </div>
-          <div class="item-list">
-            ${ideas.length ? ideas.map(renderArtCard).join("") : '<div class="empty-state">No drawing ideas queued.</div>'}
-          </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="input grow" type="text" value="${esc(h.notes)}" placeholder="Notes, progress, platform details…" data-hobby-notes="${esc(key)}" />
+          <button type="button" class="btn btn-xs btn-ghost" data-hobby-save="${esc(key)}">Save</button>
         </div>
 
         ${
-          finished.length
-            ? `
-          <div class="card">
-            <div class="card-header">
-              <h2 class="card-title">🖼️ Finished Pieces <span class="badge badge-gym">${finished.length}</span></h2>
-            </div>
-            <div class="item-list">${finished.map(renderArtCard).join("")}</div>
-          </div>`
+          h.source === "art" && h.image_files && h.image_files.length
+            ? `<div class="art-thumbs">
+                ${h.image_files
+                  .map(
+                    (fname) => `
+                  <div class="thumb-wrap">
+                    <img src="/api/media/${encodeURIComponent(fname)}" alt="Reference image" data-open-img="/api/media/${encodeURIComponent(fname)}" />
+                    <button type="button" class="thumb-del" data-del-art-img="${h.id}" data-fname="${esc(fname)}" title="Remove image">✕</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>`
             : ""
         }
+      </div>`;
+  };
+
+  const el = document.getElementById("view-hobbies");
+  el.innerHTML = `
+    <div class="view-header">
+      <div>
+        <h1 class="view-title">Hobbies</h1>
+        <p class="view-sub">Art, gaming, and anything else you track in your free time</p>
       </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="hobby-cal-toggle" type="button" class="btn btn-ghost btn-sm ${state.hobbyShowCalendar ? "active" : ""}">
+          ${state.hobbyShowCalendar ? "Hide Calendar" : `Drawing Calendar (${cal.month_count}d)`}
+        </button>
+        <button id="art-today-btn" type="button" class="btn btn-art ${cal.today_active ? "active" : ""}">
+          ${cal.today_active ? "✓ Art logged" : "Mark Art today"}
+        </button>
+      </div>
+    </div>
+
+    ${
+      state.hobbyShowCalendar
+        ? `<div class="card hobby-art-drawer">
+            <div class="card-header">
+              <h2 class="card-title">Art Activity Calendar</h2>
+            </div>
+            ${buildCalendarHtml(cal, "art")}
+          </div>`
+        : ""
+    }
+
+    <div class="hobby-cat-bar">
+      <button type="button" class="tab-btn ${state.hobbyCategory === "all" ? "active" : ""}" data-hobby-cat="all">
+        All (${hobbyData.total_count ?? items.length})
+      </button>
+      ${categories
+        .map(
+          (c) => `
+        <button type="button" class="tab-btn ${state.hobbyCategory.toLowerCase() === c.name.toLowerCase() ? "active" : ""}" data-hobby-cat="${esc(c.name)}">
+          ${esc(c.name)} (${c.count})
+        </button>`
+        )
+        .join("")}
+    </div>
+
+    <div class="tab-bar">
+      ${statusTabs
+        .map(
+          (t) => `
+        <button type="button" class="tab-btn ${state.hobbyStatus === t.key ? "active" : ""}" data-hobby-status-tab="${t.key}">
+          ${t.label} (${counts[t.key] ?? 0})
+        </button>`
+        )
+        .join("")}
+    </div>
+
+    <div class="card" style="margin-bottom:14px;">
+      <datalist id="hobby-category-list">
+        ${datalistCats.map((c) => `<option value="${esc(c)}"></option>`).join("")}
+      </datalist>
+      <form id="hobby-add-form" class="inline-form" style="margin-bottom:0;">
+        <input id="hobby-title" class="input grow" type="text" placeholder="Add a piece, game, book, or project…" required />
+        <input id="hobby-category" class="input" type="text" list="hobby-category-list" value="${esc(defaultAddCat)}" placeholder="Category (Art, Gaming, Reading…)" style="width:185px;" />
+        <select id="hobby-status" style="width:130px;">
+          <option value="active" selected>Active</option>
+          <option value="idea">Idea / Backlog</option>
+          <option value="on_hold">On Hold</option>
+          <option value="completed">Done</option>
+        </select>
+        <input id="hobby-meta" class="input" type="text" placeholder="Platform / detail (opt)" style="width:155px;" />
+        <select id="hobby-rating" style="width:88px;">
+          <option value="">Rating</option>
+          ${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n}/10</option>`).join("")}
+        </select>
+        <input id="hobby-notes" class="input grow" type="text" placeholder="Notes (optional)" />
+        <button type="submit" class="btn btn-primary btn-sm">Add</button>
+      </form>
+    </div>
+
+    <div class="item-list">
+      ${
+        items.length
+          ? items.map(renderHobbyCard).join("")
+          : '<div class="card empty-state">Nothing in this filter yet. Add a piece, game, or any custom category above.</div>'
+      }
     </div>
   `;
 
+  el.querySelector("#hobby-cal-toggle").addEventListener("click", () => {
+    state.hobbyShowCalendar = !state.hobbyShowCalendar;
+    renderHobbies();
+  });
+
   el.querySelector("#art-today-btn").addEventListener("click", async () => {
     await api("/api/activity-days", { method: "POST", body: { domain: "art" } });
-    await renderArt();
+    await renderHobbies();
   });
 
   el.querySelectorAll("[data-cal-nav]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.artMonth = shiftMonth(state.artMonth, Number(btn.dataset.calNav));
-      await renderArt();
+      await renderHobbies();
     });
   });
 
@@ -4308,43 +4655,93 @@ async function renderArt() {
         method: "POST",
         body: { domain: "art", date: btn.dataset.calDate, mode: "toggle" },
       });
-      await renderArt();
+      await renderHobbies();
     });
   });
 
-  el.querySelector("#art-add-form").addEventListener("submit", async (e) => {
+  el.querySelectorAll("[data-hobby-cat]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.hobbyCategory = btn.dataset.hobbyCat;
+      await renderHobbies();
+    });
+  });
+
+  el.querySelectorAll("[data-hobby-status-tab]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.hobbyStatus = btn.dataset.hobbyStatusTab;
+      await renderHobbies();
+    });
+  });
+
+  el.querySelector("#hobby-add-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const title = el.querySelector("#art-title").value.trim();
+    const title = el.querySelector("#hobby-title").value.trim();
     if (!title) return;
-    await api("/api/art", {
+    const category = el.querySelector("#hobby-category").value.trim() || "General";
+    const rawRating = el.querySelector("#hobby-rating").value;
+    await api("/api/hobbies", {
       method: "POST",
       body: {
         title,
-        status: el.querySelector("#art-status").value,
-        notes: el.querySelector("#art-notes").value.trim(),
+        category,
+        status: el.querySelector("#hobby-status").value,
+        meta: el.querySelector("#hobby-meta").value.trim(),
+        rating: rawRating ? Number(rawRating) : null,
+        notes: el.querySelector("#hobby-notes").value.trim(),
       },
     });
-    toast(`Added art item: ${title}`, "success");
-    await renderArt();
+    toast(`Added "${title}" to ${category}`, "success");
+    await renderHobbies();
   });
 
-  el.querySelectorAll("[data-art-promote]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await api(`/api/art/${btn.dataset.artPromote}`, {
+  const parseKey = (k) => {
+    const idx = k.indexOf(":");
+    return { source: k.slice(0, idx), id: k.slice(idx + 1) };
+  };
+
+  el.querySelectorAll("[data-hobby-status]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const { source, id } = parseKey(sel.dataset.hobbyStatus);
+      await api(`/api/hobbies/${source}/${id}`, {
         method: "PATCH",
-        body: { status: btn.dataset.next },
+        body: { status: sel.value },
       });
-      await renderArt();
+      await renderHobbies();
     });
   });
 
-  el.querySelectorAll("[data-art-save]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.artSave;
-      const notes = el.querySelector(`[data-art-notes="${id}"]`).value;
-      await api(`/api/art/${id}`, { method: "PATCH", body: { notes } });
-      toast("Art note saved", "success");
-      await renderArt();
+  el.querySelectorAll("[data-hobby-rating]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      const { source, id } = parseKey(sel.dataset.hobbyRating);
+      await api(`/api/hobbies/${source}/${id}`, {
+        method: "PATCH",
+        body: { rating: sel.value ? Number(sel.value) : null },
+      });
+      await renderHobbies();
+    });
+  });
+
+  const saveHobbyNote = async (key) => {
+    const { source, id } = parseKey(key);
+    const notesInput = el.querySelector(`[data-hobby-notes="${key}"]`);
+    if (!notesInput) return;
+    await api(`/api/hobbies/${source}/${id}`, {
+      method: "PATCH",
+      body: { notes: notesInput.value },
+    });
+    toast("Saved note", "success");
+  };
+
+  el.querySelectorAll("[data-hobby-save]").forEach((btn) => {
+    btn.addEventListener("click", () => saveHobbyNote(btn.dataset.hobbySave));
+  });
+
+  el.querySelectorAll("[data-hobby-notes]").forEach((inp) => {
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveHobbyNote(inp.dataset.hobbyNotes);
+      }
     });
   });
 
@@ -4359,7 +4756,7 @@ async function renderArt() {
         body: form,
       });
       toast("Reference image attached", "success");
-      await renderArt();
+      await renderHobbies();
     });
   });
 
@@ -4375,180 +4772,15 @@ async function renderArt() {
       await api(`/api/art/${btn.dataset.delArtImg}/image/${encodeURIComponent(btn.dataset.fname)}`, {
         method: "DELETE",
       });
-      await renderArt();
+      await renderHobbies();
     });
   });
 
-  el.querySelectorAll("[data-del-art]").forEach((btn) => {
+  el.querySelectorAll("[data-del-hobby]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await api(`/api/art/${btn.dataset.delArt}`, { method: "DELETE" });
-      await renderArt();
-    });
-  });
-}
-
-// ---------------------------------------------------------------------------
-// View 6: Gaming Tracker
-// ---------------------------------------------------------------------------
-
-async function renderGaming() {
-  const { items } = await api("/api/games");
-  const counts = {
-    all: items.length,
-    playing: items.filter((g) => g.status === "playing").length,
-    want_to_play: items.filter((g) => g.status === "want_to_play").length,
-    finished: items.filter((g) => g.status === "finished").length,
-    on_hold: items.filter((g) => g.status === "on_hold").length,
-  };
-  const visible =
-    state.gameFilter === "all" ? items : items.filter((g) => g.status === state.gameFilter);
-
-  const tabs = [
-    { key: "all", label: "All" },
-    { key: "playing", label: "Playing" },
-    { key: "want_to_play", label: "Want to Play" },
-    { key: "finished", label: "Finished" },
-    { key: "on_hold", label: "On Hold" },
-  ];
-
-  const el = document.getElementById("view-gaming");
-  el.innerHTML = `
-    <div class="view-header">
-      <div>
-        <h1 class="view-title">🎮 Gaming Tracker</h1>
-        <p class="view-sub">Keep tabs on what you're playing, your backlog, ratings, and next session goals</p>
-      </div>
-    </div>
-
-    <div class="card" style="margin-bottom:16px;">
-      <form id="game-add-form" class="inline-form" style="margin-bottom:0;">
-        <input id="game-title" class="input grow" type="text" placeholder="Game title…" required />
-        <select id="game-status">
-          <option value="playing">Playing</option>
-          <option value="want_to_play" selected>Want to Play</option>
-          <option value="finished">Finished</option>
-          <option value="on_hold">On Hold</option>
-        </select>
-        <input id="game-platform" class="input" type="text" placeholder="Platform (PC, PS5…)" style="width:140px" />
-        <select id="game-rating" style="width:90px">
-          <option value="">Rating</option>
-          ${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n}/10</option>`).join("")}
-        </select>
-        <input id="game-notes" class="input grow" type="text" placeholder="Session notes / build / goal…" />
-        <button type="submit" class="btn btn-primary">Add Game</button>
-      </form>
-    </div>
-
-    <div class="tab-bar">
-      ${tabs
-        .map(
-          (t) => `
-        <button class="tab-btn ${state.gameFilter === t.key ? "active" : ""}" data-game-tab="${t.key}">
-          ${t.label} (${counts[t.key]})
-        </button>`
-        )
-        .join("")}
-    </div>
-
-    <div class="item-list">
-      ${
-        visible.length
-          ? visible
-              .map(
-                (g) => `
-            <div class="card" style="padding:13px 15px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:15px;">${esc(g.title)}</strong>
-                  ${g.platform ? `<span class="badge">${esc(g.platform)}</span>` : ""}
-                </div>
-                <div class="row-actions">
-                  <select data-game-status="${g.id}" style="padding:4px 8px;font-size:12px;">
-                    <option value="playing" ${g.status === "playing" ? "selected" : ""}>Playing</option>
-                    <option value="want_to_play" ${g.status === "want_to_play" ? "selected" : ""}>Want to Play</option>
-                    <option value="finished" ${g.status === "finished" ? "selected" : ""}>Finished</option>
-                    <option value="on_hold" ${g.status === "on_hold" ? "selected" : ""}>On Hold</option>
-                  </select>
-                  <select data-game-rating="${g.id}" style="padding:4px 8px;font-size:12px;">
-                    <option value="">— /10</option>
-                    ${[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
-                      .map((n) => `<option value="${n}" ${g.rating === n ? "selected" : ""}>${n}/10</option>`)
-                      .join("")}
-                  </select>
-                  <button class="btn btn-xs btn-danger" data-del-game="${g.id}">✕</button>
-                </div>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;">
-                <input class="input grow" type="text" value="${esc(g.notes)}" placeholder="Session notes, boss/quest reminder…" data-game-notes="${g.id}" />
-                <button class="btn btn-xs btn-primary" data-game-save="${g.id}">Save</button>
-              </div>
-            </div>`
-              )
-              .join("")
-          : '<div class="card empty-state">No games in this list yet.</div>'
-      }
-    </div>
-  `;
-
-  el.querySelector("#game-add-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const title = el.querySelector("#game-title").value.trim();
-    if (!title) return;
-    const rawRating = el.querySelector("#game-rating").value;
-    await api("/api/games", {
-      method: "POST",
-      body: {
-        title,
-        status: el.querySelector("#game-status").value,
-        platform: el.querySelector("#game-platform").value.trim(),
-        rating: rawRating ? Number(rawRating) : null,
-        notes: el.querySelector("#game-notes").value.trim(),
-      },
-    });
-    toast(`Added ${title}`, "success");
-    await renderGaming();
-  });
-
-  el.querySelectorAll("[data-game-tab]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.gameFilter = btn.dataset.gameTab;
-      await renderGaming();
-    });
-  });
-
-  el.querySelectorAll("[data-game-status]").forEach((sel) => {
-    sel.addEventListener("change", async () => {
-      await api(`/api/games/${sel.dataset.gameStatus}`, {
-        method: "PATCH",
-        body: { status: sel.value },
-      });
-      await renderGaming();
-    });
-  });
-
-  el.querySelectorAll("[data-game-rating]").forEach((sel) => {
-    sel.addEventListener("change", async () => {
-      await api(`/api/games/${sel.dataset.gameRating}`, {
-        method: "PATCH",
-        body: { rating: sel.value ? Number(sel.value) : null },
-      });
-      await renderGaming();
-    });
-  });
-
-  el.querySelectorAll("[data-game-save]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.gameSave;
-      const notes = el.querySelector(`[data-game-notes="${id}"]`).value;
-      await api(`/api/games/${id}`, { method: "PATCH", body: { notes } });
-      toast("Game note saved", "success");
-    });
-  });
-
-  el.querySelectorAll("[data-del-game]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await api(`/api/games/${btn.dataset.delGame}`, { method: "DELETE" });
-      await renderGaming();
+      const { source, id } = parseKey(btn.dataset.delHobby);
+      await api(`/api/hobbies/${source}/${id}`, { method: "DELETE" });
+      await renderHobbies();
     });
   });
 }
@@ -4588,8 +4820,8 @@ async function renderAsk() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">🎙️ Voice Agent Console</h1>
-        <p class="view-sub">Talk across multiple turns — auto-stops on silence, calls tools, and organizes checklists &amp; lecture notes</p>
+        <h1 class="view-title">Voice Agent</h1>
+        <p class="view-sub">Multi-turn conversation with tool execution, notes, tasks, and voice input</p>
       </div>
       <button id="agent-new-session" class="btn btn-primary btn-sm">+ New Conversation</button>
     </div>
@@ -4614,7 +4846,7 @@ async function renderAsk() {
                   </div>`
                   )
                   .join("")
-              : '<div class="empty-state">Tap Speak or type below to start a session!</div>'
+              : '<div class="empty-state">Tap Speak or type below to start a session.</div>'
           }
         </div>
       </div>
@@ -4624,7 +4856,7 @@ async function renderAsk() {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <button id="agent-voice-btn" type="button" class="btn-voice btn-voice-lg ${state.recording ? "recording" : ""}">
               <span class="voice-dot"></span>
-              <span id="agent-voice-label">${state.recording ? "Listening…" : "🎙️ Tap to Speak"}</span>
+              <span id="agent-voice-label">${state.recording ? "Listening…" : "Tap to Speak"}</span>
             </button>
             ${
               state.recording
@@ -4643,7 +4875,7 @@ async function renderAsk() {
               Continuous loop
             </label>
             <label>
-              🔊
+              Speech
               <select id="agent-tts-select" style="padding:3px 7px;font-size:12px;">
                 <option value="questions_only" ${ttsMode === "questions_only" ? "selected" : ""}>Questions Only</option>
                 <option value="all" ${ttsMode === "all" ? "selected" : ""}>Speak All</option>
@@ -4669,16 +4901,16 @@ async function renderAsk() {
                     return `
                   <div class="chat-bubble ${esc(m.role)}">
                     <div class="chat-meta">
-                      <strong>${m.role === "user" ? (m.source === "voice" ? "🎙️ You" : "You") : "🤖 Agent"}</strong>
+                      <strong>${m.role === "user" ? (m.source === "voice" ? "You (voice)" : "You") : "Agent"}</strong>
                       <span>${esc((m.created_at || "").slice(11, 16))}</span>
                       ${
                         m.role === "assistant"
-                          ? `<button type="button" class="btn btn-xs btn-ghost" data-replay-tts="${esc(m.content)}" title="Speak reply">🔊</button>`
+                          ? `<button type="button" class="btn btn-xs btn-ghost" data-replay-tts="${esc(m.content)}" title="Speak reply">Play</button>`
                           : ""
                       }
                       ${
                         canUndoMsg
-                          ? `<button type="button" class="btn btn-xs btn-ghost" data-undo-msg="${m.id}" title="Undo actions from this turn">↩ Undo</button>`
+                          ? `<button type="button" class="btn btn-xs btn-ghost" data-undo-msg="${m.id}" title="Undo actions from this turn">Undo</button>`
                           : wasUndoneMsg
                           ? `<span class="badge">Undone</span>`
                           : ""
@@ -4826,14 +5058,25 @@ async function renderAsk() {
         state.notesQuery = "";
         state.noteDraft = null;
         if (id) state.activeNoteId = id;
-        state.noteEditorMode = "read";
+        state.noteEditorMode = "write";
+        state.notePanelDetails = false;
+        state.notePanelFormat = false;
+        state.notePanelAi = false;
         switchView("notes");
       } else if (dom === "task" || dom === "want_to_do") switchView("tasks");
       else if (dom === "timer" || dom === "study" || dom === "study_session") switchView("timer");
       else if (dom === "watchlist") switchView("watchlist");
       else if (dom === "gym") switchView("gym");
-      else if (dom === "art") switchView("art");
-      else if (dom === "game") switchView("gaming");
+      else if (dom === "art") {
+        state.hobbyCategory = "Art";
+        switchView("hobbies");
+      } else if (dom === "game") {
+        state.hobbyCategory = "Gaming";
+        switchView("hobbies");
+      } else if (dom === "hobby") {
+        state.hobbyCategory = "all";
+        switchView("hobbies");
+      }
     });
   });
 }
@@ -4858,22 +5101,22 @@ async function renderSettings() {
   el.innerHTML = `
     <div class="view-header">
       <div>
-        <h1 class="view-title">⚙️ Settings</h1>
-        <p class="view-sub">Groq free API key, system-wide voice hotkey, Google Drive / Cloud sync, and private storage</p>
+        <h1 class="view-title">Settings</h1>
+        <p class="view-sub">Groq API key, global voice hotkey, startup behavior, cloud backup, and local storage</p>
       </div>
     </div>
 
     <div class="settings-grid">
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">🤖 Groq Free API</h2>
+          <h2 class="card-title">Groq API</h2>
           <span class="badge ${settings.has_api_key ? "badge-gym" : ""}">
             ${settings.has_api_key ? `Saved (${esc(settings.groq_api_key_masked)})` : "Not configured"}
           </span>
         </div>
 
         <div class="field-group">
-          <label class="field-label">Groq API Key (get a free key at console.groq.com/keys)</label>
+          <label class="field-label">Groq API Key (free key at console.groq.com/keys)</label>
           <div class="field-row">
             <input id="set-groq-key" class="input" type="password" placeholder="${settings.has_api_key ? "Leave blank to keep existing key, or paste a new gsk_... key" : "Paste your gsk_... Groq API key"}" autocomplete="off" />
             <button id="set-test-groq" type="button" class="btn btn-ghost">Test Key</button>
@@ -4896,10 +5139,10 @@ async function renderSettings() {
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">⌨️ Global Voice Hotkey &amp; Background Tray</h2>
+          <h2 class="card-title">Global Voice Hotkey &amp; Tray</h2>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <span class="badge ${settings.launch_at_startup ? "badge-gym" : ""}">
-              ${settings.launch_at_startup ? "🚀 Startup: On" : "Startup: Off"}
+              ${settings.launch_at_startup ? "Startup: On" : "Startup: Off"}
             </span>
             <span class="badge ${globalVoice.hotkey_registered ? "badge-gym" : ""}">
               ${
@@ -4914,7 +5157,7 @@ async function renderSettings() {
         </div>
 
         <div class="field-group">
-          <label class="field-label">Global Start / Stop Recording Shortcut (works from any app when running)</label>
+          <label class="field-label">Global Start / Stop Recording Shortcut (works from any app)</label>
           <div class="field-row" style="margin-bottom:8px;">
             <input id="set-global-hotkey" class="input" type="text" value="${esc(settings.global_hotkey)}" placeholder="e.g. ctrl+shift+space (leave empty to disable)" />
           </div>
@@ -4931,19 +5174,19 @@ async function renderSettings() {
         <div style="display:flex;flex-direction:column;gap:8px;">
           <label class="check-row">
             <input id="set-launch-startup" type="checkbox" ${settings.launch_at_startup ? "checked" : ""} />
-            🚀 Launch Personal Life Hub automatically when Windows starts
+            Launch Personal Life Hub automatically when Windows starts
           </label>
           <label class="check-row">
             <input id="set-start-minimized" type="checkbox" ${settings.start_minimized_on_boot !== false ? "checked" : ""} />
-            Start minimized in the System Tray on Windows login (keeps global hotkey ready silently)
+            Start minimized in the System Tray on Windows login (keeps global hotkey ready)
           </label>
           <label class="check-row">
             <input id="set-minimize-tray" type="checkbox" ${settings.minimize_to_tray ? "checked" : ""} />
-            Hide to System Tray when closing window (keeps global hotkey alive; right-click tray icon → Exit to quit)
+            Hide to System Tray when closing window (right-click tray icon → Exit to quit)
           </label>
           <label class="check-row">
             <input id="set-floating-pill" type="checkbox" ${settings.floating_indicator ? "checked" : ""} />
-            Show tiny always-on-top floating recording indicator when speaking from another app
+            Show floating recording indicator when speaking from another app
           </label>
           <label class="check-row">
             <input id="set-sound-feedback" type="checkbox" ${settings.sound_feedback ? "checked" : ""} />
@@ -4953,7 +5196,7 @@ async function renderSettings() {
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">🎙️ Voice &amp; Tracker Preferences</h2></div>
+        <div class="card-header"><h2 class="card-title">Voice &amp; Tracker Preferences</h2></div>
 
         <div class="field-group">
           <label class="field-label">Microphone Input Device (Groq Whisper)</label>
@@ -5008,7 +5251,7 @@ async function renderSettings() {
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">🔊 Spoken Replies (TTS)</h2></div>
+        <div class="card-header"><h2 class="card-title">Spoken Replies (TTS)</h2></div>
         <div class="grid-3">
           <div class="field-group">
             <label class="field-label">When to Speak</label>
@@ -5037,20 +5280,20 @@ async function renderSettings() {
                   )
                   .join("")}
               </select>
-              <button id="set-test-tts" type="button" class="btn btn-ghost btn-sm">🔊 Test</button>
+              <button id="set-test-tts" type="button" class="btn btn-ghost btn-sm">Test</button>
             </div>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">☁️ Cloud &amp; Google Drive Sync</h2></div>
+        <div class="card-header"><h2 class="card-title">Cloud &amp; Google Drive Sync</h2></div>
 
         <div style="display:flex;flex-direction:column;gap:14px;">
           <!-- Mode A: Instant Cloud Folder Auto-Sync -->
           <div class="cloud-subpanel">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong>Option A — Instant Cloud Folder Sync (Google Drive Desktop / OneDrive / Dropbox)</strong>
+              <strong>Option A — Cloud Folder Sync (Google Drive Desktop / OneDrive / Dropbox)</strong>
               ${cloudStatus.last_sync ? `<span class="badge">Last synced: ${esc(cloudStatus.last_sync)}</span>` : ""}
             </div>
             ${
@@ -5069,7 +5312,7 @@ async function renderSettings() {
             <div class="field-row">
               <input id="set-cloud-folder" class="input" type="text" value="${esc(settings.cloud_folder)}" placeholder="e.g. G:\\My Drive\\PersonalLifeHub or OneDrive\\PersonalLifeHub" />
               <button id="set-pick-cloud-folder" type="button" class="btn btn-ghost">Browse…</button>
-              <button id="set-cloud-sync-btn" type="button" class="btn btn-primary btn-sm">☁️ Sync Now</button>
+              <button id="set-cloud-sync-btn" type="button" class="btn btn-primary btn-sm">Sync Now</button>
             </div>
             <div style="display:flex;gap:14px;flex-wrap:wrap;">
               <label class="check-row"><input id="set-cloud-auto" type="checkbox" ${settings.cloud_auto_sync ? "checked" : ""} /> Auto-sync when Notes / Watchlist change</label>
@@ -5082,7 +5325,7 @@ async function renderSettings() {
           <!-- Mode B: Direct Google Drive OAuth API -->
           <div class="cloud-subpanel">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong>Option B — Direct Google Drive API (OAuth — No Desktop App Needed)</strong>
+              <strong>Option B — Direct Google Drive API (OAuth)</strong>
               <span class="badge ${gdrive.connected ? "badge-gym" : ""}">
                 ${
                   gdrive.connected
@@ -5095,15 +5338,15 @@ async function renderSettings() {
             </div>
             <div class="field-row" style="flex-wrap:wrap;">
               <input id="set-gdrive-folder" class="input" type="text" value="${esc(settings.gdrive_folder_name || "PersonalLifeHub")}" placeholder="Google Drive folder name" style="max-width:220px;" />
-              <button id="set-gdrive-pick-creds" type="button" class="btn btn-ghost btn-sm">📄 Load credentials.json</button>
+              <button id="set-gdrive-pick-creds" type="button" class="btn btn-ghost btn-sm">Load credentials.json</button>
               <button id="set-gdrive-toggle-paste" type="button" class="btn btn-ghost btn-sm">Paste JSON</button>
               ${
                 gdrive.connected
                   ? `
-                    <button id="set-gdrive-sync-btn" type="button" class="btn btn-primary btn-sm">☁️ Sync to Google Drive</button>
+                    <button id="set-gdrive-sync-btn" type="button" class="btn btn-primary btn-sm">Sync to Google Drive</button>
                     <button id="set-gdrive-disconnect-btn" type="button" class="btn btn-danger btn-sm">Disconnect</button>
                   `
-                  : `<button id="set-gdrive-connect-btn" type="button" class="btn btn-primary btn-sm" ${gdrive.has_credentials ? "" : "disabled"}>🔗 Sign in with Google</button>`
+                  : `<button id="set-gdrive-connect-btn" type="button" class="btn btn-primary btn-sm" ${gdrive.has_credentials ? "" : "disabled"}>Sign in with Google</button>`
               }
             </div>
             <div id="set-gdrive-paste-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
@@ -5124,7 +5367,7 @@ async function renderSettings() {
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">📁 Local Notes Folder Sync (.md / .txt)</h2></div>
+        <div class="card-header"><h2 class="card-title">Local Notes Folder Sync (.md / .txt)</h2></div>
         <div class="field-group">
           <label class="field-label">Folder Path</label>
           <div class="field-row">
@@ -5136,7 +5379,7 @@ async function renderSettings() {
       </div>
 
       <div class="card">
-        <div class="card-header"><h2 class="card-title">🔒 Private Local Storage &amp; Backup</h2></div>
+        <div class="card-header"><h2 class="card-title">Private Local Storage &amp; Backup</h2></div>
         <p class="view-sub" style="margin-bottom:12px;">
           Your database, settings, API key, OAuth tokens, and reference images are stored locally outside Git at:<br/>
           <code>${esc(settings.data_dir)}</code>
@@ -5261,7 +5504,7 @@ async function renderSettings() {
     } finally {
       if (document.body.contains(btn)) {
         btn.disabled = false;
-        btn.textContent = "☁️ Sync Now";
+        btn.textContent = "Sync Now";
       }
     }
   });
@@ -5304,7 +5547,7 @@ async function renderSettings() {
     toast("Opening browser for Google Drive sign-in…", "info");
     try {
       const res = await api("/api/cloud/gdrive/connect", { method: "POST" });
-      toast(`Connected Google Drive${res.account_email ? ` (${res.account_email})` : ""}!`, "success");
+      toast(`Connected Google Drive${res.account_email ? ` (${res.account_email})` : ""}`, "success");
       await renderSettings();
     } catch (err) {
       toast(err.message, "error");
@@ -5331,7 +5574,7 @@ async function renderSettings() {
     } finally {
       if (document.body.contains(btn)) {
         btn.disabled = false;
-        btn.textContent = "☁️ Sync to Google Drive";
+        btn.textContent = "Sync to Google Drive";
       }
     }
   });
@@ -5363,7 +5606,7 @@ async function renderSettings() {
       await refreshSettingsBadge();
       toast(
         enabled
-          ? `🚀 Added to Windows Startup (${minimized ? "tray minimized" : "window visible"})`
+          ? `Added to Windows Startup (${minimized ? "tray minimized" : "window visible"})`
           : "Removed from Windows Startup",
         "info"
       );
@@ -5395,16 +5638,17 @@ async function renderSettings() {
 // ---------------------------------------------------------------------------
 
 document.addEventListener("DOMContentLoaded", async () => {
+  applyTheme(state.theme);
+  document.getElementById("theme-toggle-btn")?.addEventListener("click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
-  document.querySelectorAll("#capture-modes .mode-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      state.captureMode = pill.dataset.mode;
-      document.querySelectorAll("#capture-modes .mode-pill").forEach((p) => p.classList.remove("active"));
-      pill.classList.add("active");
-    });
+  document.getElementById("capture-mode-select")?.addEventListener("change", (e) => {
+    state.captureMode = e.target.value || "auto";
   });
 
   document.getElementById("capture-submit-btn").addEventListener("click", submitCapture);
@@ -5438,9 +5682,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && state.view === "notes") {
       e.preventDefault();
-      const saveBtn = document.getElementById("note-save-btn") || document.getElementById("note-create-btn");
-      if (saveBtn && !saveBtn.disabled) {
-        saveBtn.click();
+      if (typeof flushNoteAutoSave === "function") {
+        flushNoteAutoSave({ forceToast: true });
       }
       return;
     }
@@ -5472,11 +5715,19 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
     }
     if (e.altKey && !e.ctrlKey && !e.shiftKey) {
-      const views = ["hub", "tasks", "notes", "timer", "watchlist", "gym", "art", "gaming", "ask", "settings"];
-      const idx = e.key === "0" ? 9 : Number(e.key) - 1;
-      if (idx >= 0 && idx < views.length) {
+      const views = ["hub", "tasks", "notes", "timer", "watchlist", "gym", "hobbies", "ask"];
+      if (e.key === "0") {
         e.preventDefault();
-        switchView(views[idx]);
+        switchView("settings");
+      } else if (e.key === "9") {
+        e.preventDefault();
+        switchView("ask");
+      } else {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < views.length) {
+          e.preventDefault();
+          switchView(views[idx]);
+        }
       }
     }
   });
@@ -5489,7 +5740,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         state.lastGlobalVoiceSeq = gv.event_seq;
         if (gv.phase === "done" && gv.last_result) {
           const r = gv.last_result;
-          toast(`🎙️ "${r.transcript}" → ${r.reply}`, "success");
+          toast(`"${r.transcript}" → ${r.reply}`, "success");
           await syncTimerState();
           if (r.navigate_to && r.navigate_to !== state.view) {
             await switchView(r.navigate_to);

@@ -244,6 +244,24 @@ class GameUpdate(BaseModel):
     notes: str | None = None
 
 
+class HobbyCreate(BaseModel):
+    title: str
+    category: str = "General"
+    status: str = "active"
+    rating: int | None = None
+    meta: str = ""
+    notes: str = ""
+
+
+class HobbyUpdate(BaseModel):
+    title: str | None = None
+    category: str | None = None
+    status: str | None = None
+    rating: int | None = None
+    meta: str | None = None
+    notes: str | None = None
+
+
 class TimerControlPayload(BaseModel):
     action: str
     mode: str = "countdown"
@@ -1032,6 +1050,129 @@ def patch_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
 def remove_game(game_id: int) -> dict[str, Any]:
     if not db.delete_game(game_id):
         raise HTTPException(status_code=404, detail="Game not found.")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Unified Hobbies Tracker (Art + Gaming + Custom Categories)
+# ---------------------------------------------------------------------------
+
+_HOBBY_TO_ART_STATUS = {"idea": "idea", "active": "wip", "completed": "finished", "on_hold": "idea"}
+_HOBBY_TO_GAME_STATUS = {
+    "idea": "want_to_play",
+    "active": "playing",
+    "completed": "finished",
+    "on_hold": "on_hold",
+}
+
+
+@app.get("/api/hobbies")
+def get_hobbies(category: str | None = None, status: str | None = None) -> dict[str, Any]:
+    return db.list_unified_hobbies(category=category, status=status)
+
+
+@app.post("/api/hobbies", status_code=201)
+def post_hobby(payload: HobbyCreate) -> dict[str, Any]:
+    cat_clean = (payload.category or "").strip() or "General"
+    cat_key = cat_clean.lower()
+    st_clean = (payload.status or "active").strip().lower()
+    if st_clean not in db.HOBBY_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid hobby status: {payload.status}")
+    try:
+        if cat_key == "art":
+            art_item = db.create_art_item(
+                title=payload.title,
+                status=_HOBBY_TO_ART_STATUS.get(st_clean, "idea"),
+                notes=payload.notes,
+            )
+            return {"item": db.art_to_unified_hobby(art_item)}
+        if cat_key in ("gaming", "game", "games"):
+            game_item = db.create_game(
+                title=payload.title,
+                status=_HOBBY_TO_GAME_STATUS.get(st_clean, "want_to_play"),
+                platform=payload.meta,
+                rating=payload.rating,
+                notes=payload.notes,
+            )
+            return {"item": db.game_to_unified_hobby(game_item)}
+        hobby_item = db.create_hobby_item(
+            title=payload.title,
+            category=cat_clean,
+            status=st_clean,
+            rating=payload.rating,
+            meta=payload.meta,
+            notes=payload.notes,
+        )
+        return {"item": db.hobby_to_unified_hobby(hobby_item)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/hobbies/{source}/{item_id}")
+def patch_hobby(source: str, item_id: int, payload: HobbyUpdate) -> dict[str, Any]:
+    src = source.strip().lower()
+    patch = payload.model_dump(exclude_unset=True)
+    if "status" in patch and patch["status"] is not None:
+        st_val = str(patch["status"]).strip().lower()
+        if st_val not in db.HOBBY_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Invalid hobby status: {patch['status']}")
+        patch["status"] = st_val
+
+    try:
+        if src == "art":
+            art_patch: dict[str, Any] = {}
+            if "title" in patch:
+                art_patch["title"] = patch["title"]
+            if "status" in patch and patch["status"] is not None:
+                art_patch["status"] = _HOBBY_TO_ART_STATUS.get(patch["status"], "idea")
+            if "notes" in patch:
+                art_patch["notes"] = patch["notes"]
+            updated = db.update_art_item(item_id, art_patch)
+            if not updated:
+                raise HTTPException(status_code=404, detail="Hobby item not found.")
+            return {"item": db.art_to_unified_hobby(updated)}
+
+        if src == "game":
+            game_patch: dict[str, Any] = {}
+            if "title" in patch:
+                game_patch["title"] = patch["title"]
+            if "status" in patch and patch["status"] is not None:
+                game_patch["status"] = _HOBBY_TO_GAME_STATUS.get(patch["status"], "want_to_play")
+            if "meta" in patch:
+                game_patch["platform"] = patch["meta"]
+            if "rating" in patch:
+                game_patch["rating"] = patch["rating"]
+            if "notes" in patch:
+                game_patch["notes"] = patch["notes"]
+            updated = db.update_game(item_id, game_patch)
+            if not updated:
+                raise HTTPException(status_code=404, detail="Hobby item not found.")
+            return {"item": db.game_to_unified_hobby(updated)}
+
+        if src == "hobby":
+            updated = db.update_hobby_item(item_id, patch)
+            if not updated:
+                raise HTTPException(status_code=404, detail="Hobby item not found.")
+            return {"item": db.hobby_to_unified_hobby(updated)}
+
+        raise HTTPException(status_code=400, detail=f"Unknown hobby source: {source}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/hobbies/{source}/{item_id}")
+def remove_hobby(source: str, item_id: int) -> dict[str, Any]:
+    src = source.strip().lower()
+    if src == "art":
+        deleted = db.delete_art_item(item_id)
+    elif src == "game":
+        deleted = db.delete_game(item_id)
+    elif src == "hobby":
+        deleted = db.delete_hobby_item(item_id)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown hobby source: {source}")
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Hobby item not found.")
     return {"deleted": True}
 
 

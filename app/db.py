@@ -26,6 +26,7 @@ TIMER_PHASES = ("focus", "break")
 ACTIVITY_DOMAINS = ("gym", "art")
 ART_STATUSES = ("idea", "wip", "finished")
 GAME_STATUSES = ("playing", "want_to_play", "finished", "on_hold")
+HOBBY_STATUSES = ("idea", "active", "completed", "on_hold")
 WATCHLIST_TYPES = ("playlist", "video", "course", "podcast", "article")
 WATCHLIST_STATUSES = ("to_watch", "watching", "watched")
 
@@ -148,6 +149,19 @@ CREATE TABLE IF NOT EXISTS games (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS hobby_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK(status IN ('idea', 'active', 'completed', 'on_hold')),
+    rating INTEGER CHECK(rating IS NULL OR (rating >= 1 AND rating <= 10)),
+    meta TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS capture_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     raw_text TEXT NOT NULL,
@@ -235,6 +249,7 @@ CREATE INDEX IF NOT EXISTS idx_gym_logs_date ON gym_logs(date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_gym_logs_exercise ON gym_logs(exercise COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_art_status ON art_items(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_games_status ON games(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hobby_items_cat_status ON hobby_items(category COLLATE NOCASE, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_msgs_session ON agent_messages(session_id, id ASC);
 """
 
@@ -290,6 +305,9 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_study_sessions_date ON study_sessions(date DESC, id DESC);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_study_sessions_subject ON study_sessions(subject COLLATE NOCASE);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_status ON watchlist_items(status, updated_at DESC);")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_hobby_items_cat_status ON hobby_items(category COLLATE NOCASE, status, updated_at DESC);"
+    )
 
 
 @contextmanager
@@ -622,6 +640,20 @@ def _row_to_game(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "platform": row["platform"],
         "rating": row["rating"],
+        "notes": row["notes"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _row_to_hobby_item(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "category": row["category"],
+        "status": row["status"],
+        "rating": row["rating"],
+        "meta": row["meta"],
         "notes": row["notes"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -2983,6 +3015,242 @@ def delete_game(game_id: int) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Unified Hobbies (Art + Gaming + Custom Categories)
+# ---------------------------------------------------------------------------
+
+_ART_TO_UNIFIED_STATUS = {"idea": "idea", "wip": "active", "finished": "completed"}
+_GAME_TO_UNIFIED_STATUS = {
+    "want_to_play": "idea",
+    "playing": "active",
+    "finished": "completed",
+    "on_hold": "on_hold",
+}
+_HOBBY_STATUS_ORDER = {"active": 0, "idea": 1, "on_hold": 2, "completed": 3}
+
+
+def _normalize_optional_rating(rating: Any) -> int | None:
+    if rating is None or str(rating).strip() == "":
+        return None
+    val = int(rating)
+    return max(1, min(10, val))
+
+
+def art_to_unified_hobby(a: dict[str, Any]) -> dict[str, Any]:
+    """Convert an art_items row dict into the unified Hobbies item shape."""
+    return {
+        "id": a["id"],
+        "source": "art",
+        "category": "Art",
+        "title": a["title"],
+        "status": _ART_TO_UNIFIED_STATUS.get(a["status"], "idea"),
+        "raw_status": a["status"],
+        "rating": None,
+        "meta": "",
+        "notes": a["notes"],
+        "image_files": list(a.get("image_files") or []),
+        "image_urls": list(a.get("image_urls") or []),
+        "created_at": a["created_at"],
+        "updated_at": a["updated_at"],
+    }
+
+
+def game_to_unified_hobby(g: dict[str, Any]) -> dict[str, Any]:
+    """Convert a games row dict into the unified Hobbies item shape."""
+    return {
+        "id": g["id"],
+        "source": "game",
+        "category": "Gaming",
+        "title": g["title"],
+        "status": _GAME_TO_UNIFIED_STATUS.get(g["status"], "idea"),
+        "raw_status": g["status"],
+        "rating": g.get("rating"),
+        "meta": g.get("platform") or "",
+        "notes": g["notes"],
+        "image_files": [],
+        "image_urls": [],
+        "created_at": g["created_at"],
+        "updated_at": g["updated_at"],
+    }
+
+
+def hobby_to_unified_hobby(h: dict[str, Any]) -> dict[str, Any]:
+    """Convert a hobby_items row dict into the unified Hobbies item shape."""
+    return {
+        "id": h["id"],
+        "source": "hobby",
+        "category": h["category"] or "General",
+        "title": h["title"],
+        "status": h["status"],
+        "raw_status": h["status"],
+        "rating": h.get("rating"),
+        "meta": h.get("meta") or "",
+        "notes": h["notes"],
+        "image_files": [],
+        "image_urls": [],
+        "created_at": h["created_at"],
+        "updated_at": h["updated_at"],
+    }
+
+
+def list_hobby_items(
+    category: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if category and category.strip():
+        clauses.append("LOWER(category) = LOWER(?)")
+        params.append(category.strip())
+    if status and status in HOBBY_STATUSES:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM hobby_items
+            {where}
+            ORDER BY CASE status
+                WHEN 'active' THEN 0
+                WHEN 'idea' THEN 1
+                WHEN 'on_hold' THEN 2
+                ELSE 3
+            END ASC, updated_at DESC, id DESC
+            """,
+            tuple(params),
+        ).fetchall()
+        return [_row_to_hobby_item(r) for r in rows]
+
+
+def get_hobby_item(item_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM hobby_items WHERE id = ?", (item_id,)).fetchone()
+        return _row_to_hobby_item(row) if row else None
+
+
+def create_hobby_item(
+    title: str,
+    category: str = "General",
+    status: str = "active",
+    rating: int | None = None,
+    meta: str = "",
+    notes: str = "",
+) -> dict[str, Any]:
+    clean_title = title.strip()
+    if not clean_title:
+        raise ValueError("Hobby title cannot be empty.")
+    clean_cat = (category or "").strip() or "General"
+    clean_status = (status or "active").strip().lower()
+    if clean_status not in HOBBY_STATUSES:
+        raise ValueError(f"Invalid hobby status: {status}")
+    clean_rating = _normalize_optional_rating(rating)
+    ts = now_iso()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO hobby_items (title, category, status, rating, meta, notes, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (clean_title, clean_cat, clean_status, clean_rating, meta.strip(), notes.strip(), ts, ts),
+        )
+        row = conn.execute("SELECT * FROM hobby_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _row_to_hobby_item(row)
+
+
+def update_hobby_item(item_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM hobby_items WHERE id = ?", (item_id,)).fetchone()
+        if not existing:
+            return None
+        title = str(patch.get("title", existing["title"])).strip()
+        if not title:
+            raise ValueError("Hobby title cannot be empty.")
+        category = str(patch.get("category", existing["category"])).strip() or "General"
+        if "status" in patch and patch["status"] is not None:
+            status = str(patch["status"]).strip().lower()
+            if status not in HOBBY_STATUSES:
+                raise ValueError(f"Invalid hobby status: {status}")
+        else:
+            status = existing["status"]
+        rating = _normalize_optional_rating(patch["rating"]) if "rating" in patch else existing["rating"]
+        meta = str(patch.get("meta", existing["meta"])).strip()
+        notes = str(patch.get("notes", existing["notes"])).strip()
+        conn.execute(
+            """
+            UPDATE hobby_items
+            SET title = ?, category = ?, status = ?, rating = ?, meta = ?, notes = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (title, category, status, rating, meta, notes, now_iso(), item_id),
+        )
+        row = conn.execute("SELECT * FROM hobby_items WHERE id = ?", (item_id,)).fetchone()
+        return _row_to_hobby_item(row)
+
+
+def delete_hobby_item(item_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM hobby_items WHERE id = ?", (item_id,))
+        return cur.rowcount > 0
+
+
+def list_unified_hobbies(
+    category: str | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Return Art, Gaming, and custom hobby items unified with category and status filters."""
+    all_items = (
+        [art_to_unified_hobby(a) for a in list_art_items()]
+        + [game_to_unified_hobby(g) for g in list_games()]
+        + [hobby_to_unified_hobby(h) for h in list_hobby_items()]
+    )
+
+    cat_counts: dict[str, dict[str, Any]] = {
+        "art": {"name": "Art", "count": 0},
+        "gaming": {"name": "Gaming", "count": 0},
+    }
+    for item in all_items:
+        key = item["category"].strip().lower()
+        if key not in cat_counts:
+            cat_counts[key] = {"name": item["category"].strip(), "count": 0}
+        cat_counts[key]["count"] += 1
+
+    categories = [cat_counts["art"], cat_counts["gaming"]]
+    custom_cats = [v for k, v in cat_counts.items() if k not in ("art", "gaming")]
+    custom_cats.sort(key=lambda c: c["name"].lower())
+    categories.extend(custom_cats)
+
+    clean_cat = (category or "").strip()
+    if clean_cat and clean_cat.lower() != "all":
+        cat_items = [x for x in all_items if x["category"].strip().lower() == clean_cat.lower()]
+    else:
+        cat_items = list(all_items)
+
+    counts = {
+        "all": len(cat_items),
+        "active": sum(1 for x in cat_items if x["status"] == "active"),
+        "idea": sum(1 for x in cat_items if x["status"] == "idea"),
+        "on_hold": sum(1 for x in cat_items if x["status"] == "on_hold"),
+        "completed": sum(1 for x in cat_items if x["status"] == "completed"),
+    }
+
+    clean_status = (status or "").strip().lower()
+    if clean_status and clean_status != "all":
+        filtered = [x for x in cat_items if x["status"] == clean_status]
+    else:
+        filtered = list(cat_items)
+
+    filtered.sort(key=lambda x: (x["updated_at"], x["id"]), reverse=True)
+    filtered.sort(key=lambda x: _HOBBY_STATUS_ORDER.get(x["status"], 4))
+
+    return {
+        "items": filtered,
+        "categories": categories,
+        "total_count": len(all_items),
+        "counts": counts,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Capture History, Search, Dashboard & Export
 # ---------------------------------------------------------------------------
 
@@ -3064,6 +3332,7 @@ def search_everything(query: str, limit: int = 25) -> list[dict[str, Any]]:
         gym_rows = conn.execute("SELECT * FROM gym_logs ORDER BY date DESC, id DESC").fetchall()
         art_rows = conn.execute("SELECT * FROM art_items ORDER BY updated_at DESC").fetchall()
         game_rows = conn.execute("SELECT * FROM games ORDER BY updated_at DESC").fetchall()
+        hobby_rows = conn.execute("SELECT * FROM hobby_items ORDER BY updated_at DESC").fetchall()
         study_rows = conn.execute("SELECT * FROM study_sessions ORDER BY date DESC, id DESC").fetchall()
         watch_rows = conn.execute("SELECT * FROM watchlist_items ORDER BY updated_at DESC").fetchall()
 
@@ -3163,6 +3432,23 @@ def search_everything(query: str, limit: int = 25) -> list[dict[str, Any]]:
                 }
             )
 
+    for r in hobby_rows:
+        text = f"hobby {r['category']} {r['title']} {r['meta']} {r['status']} {r['notes']}"
+        score = _score_match(q_lower, tokens, text, boost=0.2)
+        if score > 0:
+            rating_txt = f" · {r['rating']}/10" if r["rating"] else ""
+            meta_txt = f"{r['category']}" + (f" · {r['meta']}" if r["meta"] else "") + rating_txt
+            results.append(
+                {
+                    "type": "hobby",
+                    "id": r["id"],
+                    "title": r["title"],
+                    "snippet": r["notes"] or f"{r['status'].replace('_', ' ').title()}{rating_txt}",
+                    "meta": meta_txt,
+                    "score": score,
+                }
+            )
+
     for r in study_rows:
         mins = max(1, round(int(r["duration_seconds"]) / 60))
         text = f"study focus timer {r['subject']} {r['topic']} {r['notes']} {r['date']}"
@@ -3215,6 +3501,7 @@ def get_dashboard() -> dict[str, Any]:
     art_wips = list_art_items(status="wip")[:4]
     art_ideas = list_art_items(status="idea")[:4]
     playing_games = list_games(status="playing")[:5]
+    active_hobbies = list_unified_hobbies(status="active")["items"][:8]
     recent_gym = list_gym_logs(limit=6)
     recent_captures = list_captures(limit=8)
     study_stats = get_study_stats()
@@ -3247,6 +3534,7 @@ def get_dashboard() -> dict[str, Any]:
         "art_wips": art_wips,
         "art_ideas": art_ideas,
         "playing_games": playing_games,
+        "active_hobbies": active_hobbies,
         "recent_gym_logs": recent_gym,
         "recent_captures": recent_captures,
     }

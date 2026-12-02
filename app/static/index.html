@@ -1,9 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Personal Life Hub</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("lifehub_theme");
+        document.documentElement.dataset.theme = t === "light" || t === "dark" ? t : "dark";
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -11,8 +21,15 @@
     <!-- Left Navigation Sidebar -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-logo">⚡</div>
-        <div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <path d="M14 17.5h7M17.5 14v7" />
+          </svg>
+        </div>
+        <div class="brand-copy">
           <div class="brand-title">Life Hub</div>
           <div class="brand-sub" id="sidebar-today">Today</div>
         </div>
@@ -20,56 +37,87 @@
 
       <nav class="nav-list" id="nav-list">
         <button class="nav-item active" data-view="hub" title="Alt+1">
-          <span class="nav-icon">🏠</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
+          </svg>
           <span>Hub</span>
           <kbd>1</kbd>
         </button>
         <button class="nav-item" data-view="tasks" title="Alt+2">
-          <span class="nav-icon">✅</span>
-          <span>Tasks &amp; Want</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3" />
+            <path d="M8.5 12.2l2.3 2.3 4.7-4.8" />
+          </svg>
+          <span>Tasks</span>
           <kbd>2</kbd>
         </button>
         <button class="nav-item" data-view="notes" title="Alt+3">
-          <span class="nav-icon">📝</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+            <path d="M14 3v5h5M9 13h6M9 17h4" />
+          </svg>
           <span>Notes</span>
           <kbd>3</kbd>
         </button>
         <button class="nav-item" data-view="timer" title="Alt+4">
-          <span class="nav-icon">⏱️</span>
-          <span>Focus Timer</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="13" r="8" />
+            <path d="M12 9v4l2.5 2.5M9.5 2h5M12 2v3" />
+          </svg>
+          <span>Timer</span>
           <kbd>4</kbd>
         </button>
         <button class="nav-item" data-view="watchlist" title="Alt+5">
-          <span class="nav-icon">📺</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2.5" />
+            <polygon points="10 9 16 12 10 15" fill="currentColor" stroke="none" />
+          </svg>
           <span>Watchlist</span>
           <kbd>5</kbd>
         </button>
         <button class="nav-item" data-view="gym" title="Alt+6">
-          <span class="nav-icon">🏋️</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6.5 7v10M17.5 7v10M3.5 9.5v5M20.5 9.5v5M6.5 12h11" />
+          </svg>
           <span>Gym</span>
           <kbd>6</kbd>
         </button>
-        <button class="nav-item" data-view="art" title="Alt+7">
-          <span class="nav-icon">🎨</span>
-          <span>Art</span>
+        <button class="nav-item" data-view="hobbies" title="Alt+7">
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l2.6 5.3 5.9.8-4.2 4.1 1 5.8-5.3-2.8-5.3 2.8 1-5.8-4.2-4.1 5.9-.8z" />
+          </svg>
+          <span>Hobbies</span>
           <kbd>7</kbd>
         </button>
-        <button class="nav-item" data-view="gaming" title="Alt+8">
-          <span class="nav-icon">🎮</span>
-          <span>Gaming</span>
+        <button class="nav-item" data-view="ask" title="Alt+8">
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+            <path d="M19 11a7 7 0 0 1-14 0M12 18v3M8.5 21h7" />
+          </svg>
+          <span>Agent</span>
           <kbd>8</kbd>
-        </button>
-        <button class="nav-item" data-view="ask" title="Alt+9">
-          <span class="nav-icon">🎙️</span>
-          <span>Voice Agent</span>
-          <kbd>9</kbd>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="ai-pill" id="sidebar-ai-status">Groq: Checking…</div>
+        <div class="sidebar-status-row">
+          <div class="ai-pill" id="sidebar-ai-status" title="Groq AI connection status">Checking…</div>
+          <button id="theme-toggle-btn" type="button" class="theme-toggle-btn" title="Switch Light / Dark theme" aria-label="Toggle Light or Dark theme">
+            <span id="theme-toggle-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+            </span>
+            <span id="theme-toggle-label">Light</span>
+          </button>
+        </div>
         <button class="nav-item" data-view="settings" title="Alt+0">
-          <span class="nav-icon">⚙️</span>
+          <svg class="nav-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
           <span>Settings</span>
           <kbd>0</kbd>
         </button>
@@ -78,84 +126,68 @@
 
     <!-- Main Workspace -->
     <div class="main-area">
-      <!-- Pinned Top Quick-Capture + Voice Bar -->
+      <!-- Single Sleek Top Command & Voice Bar -->
       <header class="capture-bar">
         <div class="capture-input-wrap">
+          <svg class="capture-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6" />
+          </svg>
           <input
             id="capture-input"
             type="text"
-            placeholder="Tell or ask the agent anything… e.g. 'Gym + portrait WIP + lecture note tagged AI'  (Ctrl+K)"
+            placeholder="Ask or capture anything… (Ctrl+K)"
             autocomplete="off"
           />
-          <button id="capture-submit-btn" class="btn btn-primary" title="Save / Auto-File (Enter)">
-            Capture
+          <select id="capture-mode-select" class="capture-mode-select" title="Choose capture target">
+            <option value="auto" selected>Auto</option>
+            <option value="task">Task</option>
+            <option value="want_to_do">Someday</option>
+            <option value="note">Note</option>
+            <option value="study">Study</option>
+            <option value="watchlist">Watchlist</option>
+            <option value="gym">Gym</option>
+            <option value="art">Art</option>
+            <option value="game">Game</option>
+          </select>
+          <button id="capture-submit-btn" class="btn btn-primary btn-sm" title="Send / Save (Enter)">
+            Send
           </button>
         </div>
 
-        <div class="capture-controls">
-          <div class="mode-pills" id="capture-modes">
-            <button class="mode-pill active" data-mode="auto">✨ Auto AI</button>
-            <button class="mode-pill" data-mode="task">Task</button>
-            <button class="mode-pill" data-mode="want_to_do">Want</button>
-            <button class="mode-pill" data-mode="note">Note</button>
-            <button class="mode-pill" data-mode="study">Study</button>
-            <button class="mode-pill" data-mode="watchlist">Watchlist</button>
-            <button class="mode-pill" data-mode="gym">Gym</button>
-            <button class="mode-pill" data-mode="art">Art</button>
-            <button class="mode-pill" data-mode="game">Game</button>
-          </div>
-
-          <div class="voice-group">
-            <button id="top-timer-pill" class="top-timer-pill hidden" title="Open Focus Timer (Alt+4)">
-              <span class="timer-live-dot"></span>
-              <span id="top-timer-readout">25:00</span>
-              <span id="top-timer-subject">Study</span>
-            </button>
-            <button id="voice-btn" class="btn-voice" title="Global Voice Capture (Ctrl+Shift+Space anywhere · Alt+V in-app)">
-              <span class="voice-dot"></span>
-              <span id="voice-btn-label">🎙️ Speak</span>
-              <span id="voice-timer" class="voice-timer hidden">0.0s</span>
-            </button>
-            <button id="voice-cancel-btn" class="btn btn-ghost btn-sm hidden" title="Cancel recording (Esc)">
-              Cancel
-            </button>
-            <button id="voice-mode-toggle" class="btn btn-ghost btn-sm" title="Switch what happens after voice transcription">
-              Auto-file
-            </button>
-          </div>
+        <div class="voice-group">
+          <button id="top-timer-pill" class="top-timer-pill hidden" title="Open Focus Timer (Alt+4)">
+            <span class="timer-live-dot"></span>
+            <span id="top-timer-readout">25:00</span>
+            <span id="top-timer-subject">Study</span>
+          </button>
+          <button id="voice-btn" class="btn-voice" title="Global Voice Capture (Ctrl+Shift+Space anywhere · Alt+V in-app)">
+            <span class="voice-dot"></span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+              <path d="M19 11a7 7 0 0 1-14 0M12 18v3" />
+            </svg>
+            <span id="voice-btn-label">Speak</span>
+            <span id="voice-timer" class="voice-timer hidden">0.0s</span>
+          </button>
+          <button id="voice-cancel-btn" class="btn btn-ghost btn-sm hidden" title="Cancel recording (Esc)">
+            Cancel
+          </button>
+          <button id="voice-mode-toggle" class="btn btn-ghost btn-sm" title="Switch what happens after voice transcription">
+            Auto-file
+          </button>
         </div>
       </header>
 
       <!-- Views Container -->
       <main class="view-container">
-        <!-- View 1: Hub (Today) -->
         <section id="view-hub" class="view active"></section>
-
-        <!-- View 2: Tasks & Want to Do -->
         <section id="view-tasks" class="view"></section>
-
-        <!-- View 3: Notes -->
         <section id="view-notes" class="view"></section>
-
-        <!-- View 4: Focus Timer -->
         <section id="view-timer" class="view"></section>
-
-        <!-- View 5: Watchlist & Playlists -->
         <section id="view-watchlist" class="view"></section>
-
-        <!-- View 6: Gym -->
         <section id="view-gym" class="view"></section>
-
-        <!-- View 5: Art -->
-        <section id="view-art" class="view"></section>
-
-        <!-- View 6: Gaming -->
-        <section id="view-gaming" class="view"></section>
-
-        <!-- View 7: Ask AI / Search -->
+        <section id="view-hobbies" class="view"></section>
         <section id="view-ask" class="view"></section>
-
-        <!-- View 8: Settings -->
         <section id="view-settings" class="view"></section>
       </main>
     </div>
@@ -168,7 +200,7 @@
   <div id="image-modal" class="modal hidden">
     <div class="modal-backdrop" id="image-modal-backdrop"></div>
     <div class="modal-content">
-      <button id="image-modal-close" class="btn btn-ghost modal-close">✕</button>
+      <button id="image-modal-close" class="btn btn-ghost modal-close" aria-label="Close preview">✕</button>
       <img id="image-modal-img" src="" alt="Reference preview" />
     </div>
   </div>
